@@ -704,7 +704,6 @@ def run_network_simulation(
     daq_observer = daq_loadcell_observer_config()
     docker = require_docker()
     image = resolve_simulator_image(ui, docker, repo_root, architecture)
-    release = build_subdir is not None and "release" in build_subdir.lower()
     simulation_env = os.environ.copy()
     simulation_env["SEDS_FIRMWARE_SIM_TEST"] = "1"
     boards = [
@@ -747,7 +746,11 @@ def run_network_simulation(
                 root.parent.mkdir(parents=True, exist_ok=True)
                 subprocess.run([git, "clone", "--depth", "1", "--branch", FIRMWARE_BRANCH, remote, str(root)], check=True)
         roots[node] = root
-        command = network_firmware_build_command(root, repository, release)
+        # Every node, this board included, boots from its default Release_Script
+        # artifacts (load_layout_for_build(root, None) below), so build Release
+        # whatever the caller's build subdirectory is called. Debug G4 images add
+        # the USB debug transport and are not what the network qualifies.
+        command = network_firmware_build_command(root, repository, True)
         if os.environ.get("SEDS_FIRMWARE_SIM_SKIP_BUILD") != "1":
             ui.say("run", " ".join(command))
             subprocess.run(command, cwd=root, env=simulation_env, check=True)

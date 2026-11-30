@@ -1,5 +1,8 @@
 import contextlib
 import io
+import os
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -85,6 +88,44 @@ class DaqObserverCadenceTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "SEDS_FIRMWARE_SIM_DAQ_LOADCELL_HZ"):
                         run_full.run_network_simulation(mock.Mock(), Path("/board"), "stm32g4")
                     ready.assert_not_called()
+
+
+class NetworkSimulationBuildTypeTests(unittest.TestCase):
+    def test_network_nodes_build_release_whatever_the_build_subdirectory(self):
+        # Every node boots from its default Release_Script artifacts, so a
+        # test run with a custom --build-subdir must still build Release.
+        from sim import run_full
+
+        class StopAfterBuilds(Exception):
+            pass
+
+        commands = []
+
+        def record(command, *args, **kwargs):
+            commands.append([str(part) for part in command])
+            return mock.Mock(returncode=0)
+
+        repositories = ["RFBoard26", "PowerBoard26", "FlightComputer26",
+                        "gateway-board26", "ActuatorBoard26", "ValveBoard26",
+                        "DAQ-Board"]
+        repo_root = Path(run_full.__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as suite:
+            for repository in repositories:
+                (Path(suite) / repository / ".git").mkdir(parents=True)
+            with mock.patch.dict(os.environ, {"SEDS_FIRMWARE_SIM_SUITE_ROOT": suite}), \
+                    mock.patch.object(run_full, "require_docker", return_value="docker"), \
+                    mock.patch.object(run_full, "resolve_simulator_image", return_value="image"), \
+                    mock.patch.object(run_full.subprocess, "run", side_effect=record), \
+                    mock.patch.object(run_full, "load_layout_for_build", side_effect=StopAfterBuilds):
+                os.environ.pop("SEDS_FIRMWARE_SIM_SKIP_BUILD", None)
+                with self.assertRaises(StopAfterBuilds):
+                    run_full.run_network_simulation(mock.Mock(), repo_root, "stm32g4", "t_main")
+        builds = [command for command in commands if command and command[0] == sys.executable]
+        self.assertEqual(len(builds), len(repositories))
+        for command in builds:
+            with self.subTest(command=command):
+                self.assertTrue({"--release", "release"} & set(command))
+                self.assertFalse({"--debug", "debug"} & set(command))
 
 
 if __name__ == "__main__":
