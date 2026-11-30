@@ -133,8 +133,9 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
     # The application vector table follows the LaunchCore image header.  Keep
     # early HAL interrupts on the application table before ThreadX relocates
-    # VTOR in tx_initialize_low_level.
-    VECT_TAB_OFFSET=0x00008200UL
+    # VTOR in tx_initialize_low_level.  The STM32U585 table has 142 entries,
+    # so VTOR needs it 0x400-aligned: the image header is 0x400 bytes.
+    VECT_TAB_OFFSET=0x00008400UL
 )
 
 # Remove wrong libob.a library dependency when using cpp files
@@ -236,7 +237,7 @@ set(LAUNCHCORE_FLASH_SOURCES
 # lock hooks are in Core/Src/launchcore_sha256_lock.c.
 set(LAUNCHCORE_HARDWARE_SHA256 ON)
 set(LAUNCHCORE_APP_SLOT_BASE 0x08008000)
-set(LAUNCHCORE_APP_VECTOR_TABLE 0x08008200)
+set(LAUNCHCORE_APP_VECTOR_TABLE 0x08008400)
 set(LAUNCHCORE_METADATA0_BASE 0x081F8000)
 set(LAUNCHCORE_DELTA_SIZE 0x00020000)
 include(cmake/launchcore_stm32.cmake)
