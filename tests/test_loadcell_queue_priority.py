@@ -34,7 +34,10 @@ extern crate alloc;
 #[derive(Debug,PartialEq)] pub enum TelemetryError { Io(&'static str), PacketTooLarge(&'static str), BadArg }
 pub type TelemetryResult<T> = Result<T,TelemetryError>;
 mod memory_admission { pub fn check(_:usize,_:usize)->crate::TelemetryResult<()> { Ok(()) } }
-#[path="QUEUE"] mod queue;
+// Load queue.rs as a plain (non-mod.rs) child of its own source directory so
+// SDKs that split it into queue/*.rs resolve those submodules too.
+#[path="SDK_SRC"] mod sdk { pub mod queue; }
+use sdk::queue;
 #[derive(Clone,Debug)] struct Item { id:u32, priority:u8 }
 impl queue::ByteCost for Item { fn byte_cost(&self)->usize { 8 } }
 fn main() {
@@ -47,7 +50,7 @@ fn main() {
  for _ in 0..64 { q.push_back_prioritized(Item{id:50,priority:P50},|p|p.priority).unwrap(); }
  assert!(q.iter().any(|p|p.id==200),"telemetry must not evict valve status or commands");
 }
-'''.replace('QUEUE', str(sdk)).replace('P50', str(types['DAQ_KG50_SELECTED']['priority'])).replace('P1000', str(types['KG1000']['priority']))
+'''.replace('SDK_SRC', str(sdk.parent)).replace('P50', str(types['DAQ_KG50_SELECTED']['priority'])).replace('P1000', str(types['KG1000']['priority']))
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / 'test.rs'
             path.write_text(source)
