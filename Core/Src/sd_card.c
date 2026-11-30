@@ -1953,9 +1953,11 @@ static void sd_dl_hash_step(void)
   if (g_sd_dl_hash.pos < g_sd_dl_hash.size) return;
   answer[2] = g_sd_dl_hash.growing ? SD_XFER_ANSWER_GROWING : 0U;
   sd_file_put_u32(answer + 3, g_sd_dl_hash.size);
-  sd_file_sha256_final(sha, answer + 7);
+  /* A failed digest is never reported as the file's hash. */
+  if (!sd_file_sha256_final(sha, answer + 7)) answer[1] = SD_FILE_STATUS_IO_ERROR;
   sd_file_stream_answer(g_sd_dl_hash.ticket, answer, sizeof answer);
-  ++g_sd_dl_hashes;
+  if (answer[1] == SD_FILE_STATUS_OK) ++g_sd_dl_hashes;
+  else ++g_sd_dl_errors;
   g_sd_dl_hash.active = 0U;
 }
 

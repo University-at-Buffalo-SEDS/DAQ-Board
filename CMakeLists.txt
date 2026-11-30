@@ -231,8 +231,10 @@ set(LAUNCHCORE_FLASH_SOURCES
     "${CMAKE_SOURCE_DIR}/Drivers/STM32U5xx_HAL_Driver/Src/stm32u5xx_hal_flash_ex.c"
     "${CMAKE_SOURCE_DIR}/Drivers/STM32U5xx_HAL_Driver/Src/stm32u5xx_hal_hash.c"
     "${CMAKE_SOURCE_DIR}/Drivers/STM32U5xx_HAL_Driver/Src/stm32u5xx_hal_hash_ex.c")
-set(LAUNCHCORE_HARDWARE_SHA256_SOURCE
-    "${CMAKE_SOURCE_DIR}/Bootloader/sha256_hardware.c")
+# LaunchCore's STM32 HASH-peripheral SHA-256 (sha256_stm32_hal.c) replaces the
+# software sha256.c in the bootloader and the application; the application's
+# lock hooks are in Core/Src/launchcore_sha256_lock.c.
+set(LAUNCHCORE_HARDWARE_SHA256 ON)
 set(LAUNCHCORE_APP_SLOT_BASE 0x08008000)
 set(LAUNCHCORE_APP_VECTOR_TABLE 0x08008200)
 set(LAUNCHCORE_METADATA0_BASE 0x081F8000)
@@ -240,7 +242,8 @@ set(LAUNCHCORE_DELTA_SIZE 0x00020000)
 include(cmake/launchcore_stm32.cmake)
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     "$<$<BOOL:${ENABLE_TELEMETRY}>:${CMAKE_SOURCE_DIR}/Core/Src/sedsnet_hardware_crypto.c>"
-    "${CMAKE_SOURCE_DIR}/Bootloader/sha256_hardware.c"
+    "${LAUNCHCORE_HARDWARE_SHA256_SOURCE}"
+    "${CMAKE_SOURCE_DIR}/Core/Src/launchcore_sha256_lock.c"
     "${CMAKE_SOURCE_DIR}/Drivers/STM32U5xx_HAL_Driver/Src/stm32u5xx_hal_hash.c"
     "${CMAKE_SOURCE_DIR}/Drivers/STM32U5xx_HAL_Driver/Src/stm32u5xx_hal_hash_ex.c")
 

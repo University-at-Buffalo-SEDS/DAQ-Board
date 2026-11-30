@@ -5,5 +5,5 @@
 #define launchcore_sha256_update sd_file_sha256_update
 #define launchcore_sha256_final sd_file_sha256_final
 #define launchcore_sha256 sd_file_sha256
-void sd_file_sha256(const void *data, size_t len, uint8_t out[32]);
+bool sd_file_sha256(const void *data, size_t len, uint8_t out[32]);
 #include "sha256.c"

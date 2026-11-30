@@ -177,7 +177,7 @@ class PersistEnduranceTests(unittest.TestCase):
             exe = work / "endurance"
             subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                             "-fsanitize=undefined", *defines, "-I", str(lc / "bootloader/include"),
-                            str(work / "endurance.c"), str(ROOT / "Bootloader/storage_dispatch.c"),
+                            str(work / "endurance.c"), str(lc / "bootloader/src/storage.c"),
                             str(lc / "bootloader/src/persist.c"), str(lc / "bootloader/src/crc32.c"),
                             "-o", str(exe)], check=True)
             result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=300)

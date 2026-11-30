@@ -17,7 +17,7 @@ endforeach()
 FetchContent_Declare(
     sedslaunchcore
     GIT_REPOSITORY https://github.com/University-at-Buffalo-SEDS/SEDSLaunchCore.git
-    GIT_TAG e2eea7d94245168dc63d31e160f4cb7bdc7688c3
+    GIT_TAG a2f9369188b76af0461cba7fe820d12412ed567c
     GIT_SHALLOW FALSE
 )
 FetchContent_GetProperties(sedslaunchcore)
@@ -27,6 +27,9 @@ endif()
 include("${CMAKE_SOURCE_DIR}/cmake/launchcore_strict_api.cmake")
 launchcore_require_strict_api("${sedslaunchcore_SOURCE_DIR}")
 include("${sedslaunchcore_SOURCE_DIR}/cmake/launchcore_stm32.cmake")
+if(LAUNCHCORE_HARDWARE_SHA256)
+    set(LAUNCHCORE_HARDWARE_SHA256_SOURCE "${LAUNCHCORE_SHA256_STM32_HAL_SOURCE}")
+endif()
 
 set(_launchcore_bsp_config "${CMAKE_SOURCE_DIR}/Bootloader/board_config.h")
 _launchcore_read_layout_define(
@@ -54,7 +57,7 @@ if(DEFINED LAUNCHCORE_DELTA_SIZE)
         "${sedslaunchcore_SOURCE_DIR}/update_lib/src/delta_update.c"
         "${sedslaunchcore_SOURCE_DIR}/update_lib/src/confirm_boot.c"
         "${sedslaunchcore_SOURCE_DIR}/update_lib/src/update_status.c"
-        "${CMAKE_SOURCE_DIR}/Bootloader/storage_dispatch.c"
+        "${sedslaunchcore_SOURCE_DIR}/bootloader/src/storage.c"
         "${CMAKE_SOURCE_DIR}/Bootloader/storage_internal_flash.c")
     target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
         "${CMAKE_SOURCE_DIR}/Bootloader"
@@ -89,7 +92,7 @@ add_executable(${LAUNCHCORE_BOOTLOADER_TARGET}
     "${sedslaunchcore_SOURCE_DIR}/bootloader/src/main.c"
     "${sedslaunchcore_SOURCE_DIR}/bootloader/src/boot_jump.c"
     "${CMAKE_SOURCE_DIR}/Bootloader/platform.c"
-    "${CMAKE_SOURCE_DIR}/Bootloader/storage_dispatch.c"
+    "${sedslaunchcore_SOURCE_DIR}/bootloader/src/storage.c"
     "${CMAKE_SOURCE_DIR}/Bootloader/storage_internal_flash.c"
     ${LAUNCHCORE_HARDWARE_SHA256_SOURCE}
     "${LAUNCHCORE_SYSTEM_SOURCE}"

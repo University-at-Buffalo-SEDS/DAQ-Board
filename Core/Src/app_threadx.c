@@ -1,4 +1,5 @@
 #include "persistent_store.h"
+#include "launchcore_sha256_lock.h"
 /* USER CODE BEGIN Header */
 /**
  ******************************************************************************
@@ -87,6 +88,7 @@ UINT App_ThreadX_Init(VOID *memory_ptr)
   daq_calibration_restore();
 #endif
   (void)persistent_store_runtime_start();
+  (void)launchcore_sha256_lock_runtime_start();
 #if (DISABLE_SD_CARD == 0U)
   ret = sd_card_init(byte_pool);
   if (ret == TX_SUCCESS)

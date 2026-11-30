@@ -23,17 +23,19 @@ static const uint8_t *find_key(uint32_t id)
   return NULL;
 }
 
-static void sha_chunks(const uint8_t *const *chunks, const size_t *lengths,
+/* Every digest helper returns false when the HASH peripheral failed; the
+ * output bytes are then not a digest and must not be used. */
+static bool sha_chunks(const uint8_t *const *chunks, const size_t *lengths,
                        size_t count, uint8_t out[32])
 {
   launchcore_sha256_ctx_t ctx;
   launchcore_sha256_init(&ctx);
   for (size_t i = 0; i < count; ++i)
     launchcore_sha256_update(&ctx, chunks[i], lengths[i]);
-  launchcore_sha256_final(&ctx, out);
+  return launchcore_sha256_final(&ctx, out);
 }
 
-static void hmac_sha256(const uint8_t key[32],
+static bool hmac_sha256(const uint8_t key[32],
                         const uint8_t *const *chunks, const size_t *lengths,
                         size_t count, uint8_t out[32])
 {
@@ -52,11 +54,11 @@ static void hmac_sha256(const uint8_t key[32],
   launchcore_sha256_update(&ctx, ipad, sizeof(ipad));
   for (size_t i = 0; i < count; ++i)
     launchcore_sha256_update(&ctx, chunks[i], lengths[i]);
-  launchcore_sha256_final(&ctx, inner);
+  if (!launchcore_sha256_final(&ctx, inner)) return false;
 
   const uint8_t *outer_chunks[] = {opad, inner};
   const size_t outer_lengths[] = {sizeof(opad), sizeof(inner)};
-  sha_chunks(outer_chunks, outer_lengths, 2U, out);
+  return sha_chunks(outer_chunks, outer_lengths, 2U, out);
 }
 
 static SedsResult crypt_stream(uint32_t key_id, const uint8_t *nonce,
@@ -83,7 +85,7 @@ static SedsResult crypt_stream(uint32_t key_id, const uint8_t *nonce,
     const size_t lengths[] = {sizeof(label) - 1U, sizeof(key_id_le), nonce_len,
                               aad_len, sizeof(counter_le)};
     uint8_t block[32];
-    hmac_sha256(key, chunks, lengths, 5U, block);
+    if (!hmac_sha256(key, chunks, lengths, 5U, block)) return SEDS_ERR;
     size_t take = input_len - offset;
     if (take > sizeof(block)) take = sizeof(block);
     for (size_t i = 0; i < take; ++i)
@@ -93,7 +95,7 @@ static SedsResult crypt_stream(uint32_t key_id, const uint8_t *nonce,
   return SEDS_OK;
 }
 
-static void make_tag(const uint8_t key[32], uint32_t key_id,
+static bool make_tag(const uint8_t key[32], uint32_t key_id,
                      const uint8_t *nonce, size_t nonce_len,
                      const uint8_t *aad, size_t aad_len,
                      const uint8_t *ciphertext, size_t ciphertext_len,
@@ -105,7 +107,7 @@ static void make_tag(const uint8_t key[32], uint32_t key_id,
   const uint8_t *chunks[] = {label, key_id_le, nonce, aad, ciphertext};
   const size_t lengths[] = {sizeof(label) - 1U, sizeof(key_id_le), nonce_len,
                             aad_len, ciphertext_len};
-  hmac_sha256(key, chunks, lengths, 5U, tag);
+  return hmac_sha256(key, chunks, lengths, 5U, tag);
 }
 
 static SedsResult seal(uint32_t key_id, const uint8_t *nonce, size_t nonce_len,
@@ -125,8 +127,9 @@ static SedsResult seal(uint32_t key_id, const uint8_t *nonce, size_t nonce_len,
                                    ciphertext_cap);
   if (result != SEDS_OK) return result;
   uint8_t full_tag[32];
-  make_tag(key, key_id, nonce, nonce_len, aad, aad_len, ciphertext,
-           plaintext_len, full_tag);
+  if (!make_tag(key, key_id, nonce, nonce_len, aad, aad_len, ciphertext,
+                plaintext_len, full_tag))
+    return SEDS_ERR;
   memcpy(tag, full_tag, CRYPTO_TAG_SIZE);
   *ciphertext_len = plaintext_len;
   *tag_len = CRYPTO_TAG_SIZE;
@@ -146,8 +149,9 @@ static SedsResult open(uint32_t key_id, const uint8_t *nonce, size_t nonce_len,
       plaintext_len == NULL)
     return SEDS_BAD_ARG;
   uint8_t expected[32];
-  make_tag(key, key_id, nonce, nonce_len, aad, aad_len, ciphertext,
-           ciphertext_len, expected);
+  if (!make_tag(key, key_id, nonce, nonce_len, aad, aad_len, ciphertext,
+                ciphertext_len, expected))
+    return SEDS_ERR;
   uint8_t diff = 0U;
   for (size_t i = 0; i < CRYPTO_TAG_SIZE; ++i) diff |= tag[i] ^ expected[i];
   if (diff != 0U) return SEDS_ERR;
