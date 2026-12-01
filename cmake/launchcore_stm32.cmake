@@ -17,7 +17,7 @@ endforeach()
 FetchContent_Declare(
     sedslaunchcore
     GIT_REPOSITORY https://github.com/University-at-Buffalo-SEDS/SEDSLaunchCore.git
-    GIT_TAG c5e4addeb0df653a82070d816d76b1743267c872
+    GIT_TAG 4d11fbdf712db547bfe1cc6db82a9119d619dba9
     GIT_SHALLOW FALSE
 )
 FetchContent_GetProperties(sedslaunchcore)
