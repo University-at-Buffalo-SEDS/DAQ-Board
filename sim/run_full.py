@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 SIMULATOR_REPOSITORY = (
     "https://github.com/University-at-Buffalo-SEDS/FirmwareSimulator.git"
 )
-SIMULATOR_INTERFACE_VERSION = "0.4.17"
+SIMULATOR_INTERFACE_VERSION = "0.4.18"
 # local-dev-v<version> images are rebuilt from changing FirmwareSimulator
 # sources under one tag. Refuse an image whose simulator predates the revision
 # this board's layout needs: 12f3b71 (framed probe samples, which host load
