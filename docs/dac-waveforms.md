@@ -24,7 +24,9 @@ output gain `G = DAQ_DAC_OUTPUT_GAIN` (connector V = G x pin V), **2 by
 default** for the planned x2 U19 rework (see dac-validation.md and the
 README's "DAC output limit" for the risk of building `G = 1`). GroundStation
 converts connector to pin volts with the same gain before it sends; the
-ST-Link bench sends connector volts and the board converts.
+ST-Link bench sends connector volts and the board converts (SET_DAC for a
+DC level, SET_WAVE for any built-in waveform with the same parameters as
+the station's command; an arbitrary table is the station's only).
 
 - Code: 12 bits, `V_pin = code * 3.3 / 4095`. One code is 0.806 mV at the
   pin (1.61 mV at the connector at G = 2).

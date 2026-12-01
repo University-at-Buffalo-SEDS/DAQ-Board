@@ -22,6 +22,8 @@
 #include "daq_channel_stats.h"
 #include "daq_over_range.h"
 #include "daq_bench_link.h"
+#include "daq_acq_init.h"
+#include "daq_acq_health.h"
 #include <string.h>
 #include <math.h>
 TX_THREAD daq_thread;
@@ -37,6 +39,15 @@ TX_THREAD daq_thread;
 volatile uint32_t g_daq_sample_ok_count = 0U;
 volatile uint32_t g_daq_sample_fail_count = 0U;
 volatile uint32_t g_daq_init_fail_count = 0U;
+/* Acquisition bring-up (daq_acq_init.h): parts running, attempts, retry
+ * time. Mirrors kept as plain words for SWD reads and simulator probes. */
+static daq_acq_init_t g_daq_acq_init;
+volatile uint32_t g_daq_acq_ready_mask = 0U;
+volatile uint32_t g_daq_init_attempts = 0U;
+/* HAL tick of the latest STM32 analog reading; written by acquisition,
+ * read by diagnostics (the MCP3564R driver keeps its own). */
+static volatile uint32_t g_daq_analog_sample_ms;
+static volatile uint8_t g_daq_analog_sample_seen;
 volatile uint32_t g_daq_loadcell_publish_ok_count = 0U;
 volatile uint32_t g_daq_loadcell_publish_fail_count = 0U;
 volatile uint32_t g_daq_kg50_publish_ok_count = 0U;
@@ -688,7 +699,6 @@ void daq_thread_entry(ULONG initial_input)
 {
   daq_snapshot_t snapshot;
   uint8_t power_loss_latched = 0U;
-  uint8_t daq_ready = 1U;
   uint32_t last_temperature_report_ms = 0U;
 #if (DISABLE_SD_CARD == 0U)
   uint32_t last_supply_ms = 0U;
@@ -700,16 +710,7 @@ void daq_thread_entry(ULONG initial_input)
 #endif
 
   (void)initial_input;
-
-  if (daq_board_init() != TX_SUCCESS)
-  {
-    g_daq_init_fail_count++;
-    daq_ready = 0U;
-  }
-  else
-  {
-    (void)daq_board_ext_adc_start_dma();
-  }
+  daq_acq_init_reset(&g_daq_acq_init);
 
   for (;;)
   {
@@ -719,18 +720,42 @@ void daq_thread_entry(ULONG initial_input)
     daq_publish_dummy_can_telemetry();
 #endif
 
-    if (daq_ready == 0U)
+    /* Bring-up and retry: a part that failed (analog path, MCP3564R) is
+     * retried with backoff while the other one runs. A healthy board makes
+     * one attempt at boot and never comes back here. */
+    if (daq_acq_init_missing(&g_daq_acq_init) != 0U && daq_acq_init_due(&g_daq_acq_init, HAL_GetTick()))
+    {
+      const uint8_t parts = daq_acq_init_missing(&g_daq_acq_init);
+      const uint8_t ok = daq_board_init_parts(parts);
+      daq_acq_init_result(&g_daq_acq_init, parts, ok, HAL_GetTick());
+      if ((ok & parts) != parts) g_daq_init_fail_count++;
+      g_daq_init_attempts = g_daq_acq_init.attempts;
+      g_daq_acq_ready_mask = g_daq_acq_init.ready;
+      if ((ok & DAQ_ACQ_PART_MCP) != 0U) (void)daq_board_ext_adc_start_dma();
+      /* The attempt (10 ms enable settle, blocking SPI) is not part of an
+       * acquisition cycle: start the next cycle afresh, so neither boot nor
+       * a retry counts as a sample overrun. */
+      continue;
+    }
+    const uint8_t parts = g_daq_acq_init.ready;
+
+    if (parts == 0U)
     {
       tx_thread_sleep(DAQ_SAMPLE_PERIOD_TICKS);
       continue;
     }
 
     ULONG stage_started = tx_time_get();
-    if (daq_board_sample(&snapshot) != TX_SUCCESS)
+    if (daq_board_sample(&snapshot, parts) != TX_SUCCESS)
     {
       g_daq_sample_fail_count++;
       tx_thread_sleep(DAQ_SAMPLE_PERIOD_TICKS);
       continue;
+    }
+    if (snapshot.analog_sample_fresh)
+    {
+      g_daq_analog_sample_ms = HAL_GetTick();
+      g_daq_analog_sample_seen = 1U;
     }
 
 #if (DISABLE_SD_CARD == 0U)
@@ -845,7 +870,7 @@ void daq_thread_entry(ULONG initial_input)
 #endif
 
     stage_started = daq_profile_stage(2U, stage_started);
-    (void)daq_board_ext_adc_start_dma();
+    if ((parts & DAQ_ACQ_PART_MCP) != 0U) (void)daq_board_ext_adc_start_dma();
     (void)daq_profile_stage(3U, stage_started);
 
     if ((power_loss_latched == 0U) && (snapshot.input_voltage_v <= DAQ_INPUT_VOLTAGE_LOW_V))
@@ -959,6 +984,29 @@ static void daq_analog_thread_entry(ULONG argument)
 #endif
     (void)tx_block_release(work);
   }
+}
+
+void daq_acq_health(daq_acq_health_t *out)
+{
+  if (out == NULL) return;
+  const uint32_t now = HAL_GetTick();
+  mcp3564r_health_t mcp;
+  mcp3564r_health(&mcp);
+  *out = (daq_acq_health_t){
+    .ready = g_daq_acq_init.ready, .tried = g_daq_acq_init.tried,
+    .board_init_status = g_daq_board_init_status, .mcp_init_status = g_mcp3564r_init_status,
+    .en12v_readback = g_mcp3564r_12v_enable_readback, .mcp_last_status = g_mcp3564r_last_status,
+    .sample_status = g_daq_board_sample_status,
+    .mcp_state = mcp.state, .mcp_dma_busy = mcp.dma_busy, .mcp_recovery_needed = mcp.recovery_needed,
+    .init_attempts = g_daq_acq_init.attempts, .init_failures = g_daq_acq_init.failures,
+    .sample_ok = g_daq_sample_ok_count, .sample_fail = g_daq_sample_fail_count,
+    .retry_in_ms = daq_acq_init_retry_in(&g_daq_acq_init, now),
+    .mcp_sample_age_ms = mcp.sample_seen ? now - mcp.last_sample_ms : UINT32_MAX,
+    .analog_sample_age_ms = g_daq_analog_sample_seen ? now - g_daq_analog_sample_ms : UINT32_MAX,
+    .mcp_frames = g_mcp3564r_diag.frames, .mcp_scans_timed_out = g_mcp3564r_diag.scans_timed_out,
+    .mcp_status_faults = g_mcp3564r_diag.status_faults, .mcp_recoveries = g_mcp3564r_diag.recoveries,
+    .mcp_recovery_failures = g_mcp3564r_recovery_failures, .mcp_dma_timeouts = g_mcp3564r_dma_timeout_count,
+  };
 }
 
 UINT create_daq_thread(void)

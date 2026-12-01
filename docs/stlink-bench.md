@@ -74,21 +74,36 @@ The network (GroundStation over SEDSnet) always has priority:
 - Each bench output has a lease (1–10 s, default 3 s): the host repeats its
   SET_DAC while the output should stay on. A host that crashes or is
   unplugged leaves the output off within the lease.
-- The bench sets DC levels only, in **P10 connector volts**; the board
-  divides by its output gain (`DAQ_DAC_OUTPUT_GAIN`, default 2) for the pin.
-  Every request is range-checked: outside 0.10–2.00 V at the connector it
-  is refused with result 7 (`OUT_OF_RANGE`) and the output is
-  unchanged. The write-level guard in `daq_dac.c` clamps to the same limit
+- The bench sets DC levels (SET_DAC) and, from protocol 2.1, every built-in
+  waveform the station can play (SET_WAVE: DC, square, sine, triangle,
+  staircase, sawtooth, chirp, noise; an arbitrary table needs the station's
+  verified upload and stays the station's). Levels are **P10 connector
+  volts**; the board divides by its output gain (`DAQ_DAC_OUTPUT_GAIN`,
+  default 2) for the pin. Every request is range-checked over the whole
+  waveform (DC: the level; others: offset − amplitude and offset +
+  amplitude): outside 0.10–2.00 V at the connector it is refused with
+  result 7 (`OUT_OF_RANGE`) and the output is unchanged. Timing values
+  (frequency, steps, dwell, sweep, duty, lease) are clamped exactly as for
+  the station and reported in STATUS. The write-level guard in `daq_dac.c` clamps to the same limit
   using the measured VDDA as a last resort.
 
 Builds without telemetry or without the CAN transport report
 `dac_control = 0` and answer every SET_DAC with result `0xF0`
 (unavailable); reading channels still works.
 
-## Protocol, version 2
+## Protocol, version 2 (minor 1)
 
 Version 2 made every DAC level connector volts and added the output gain
 to INFO; a version-1 host (whose levels were pin volts) gets ERROR 1.
+
+Minor 1 keeps the frame version (2) and extends three replies at their end:
+INFO (44 → 88 bytes), STATUS (80 → 224) and SAMPLE (301 → 313), each
+extension starting with the minor number; it adds SET_WAVE (0x06) and gives
+the reserved byte 3 of every SAMPLE MCP entry a meaning (the invalid
+reason). The host tool accepts the 2.0 lengths (older firmware: the new
+fields read as absent) and any length from the 2.1 one up, so a later minor
+can append again. A 2.0 host refuses the longer replies: update the tool
+with the firmware.
 
 All integers little endian; `f32` is IEEE-754 binary32.
 
@@ -118,12 +133,14 @@ costs only its own bytes.
 | READ | 0x03 | none | SAMPLE 0x83 |
 | STREAM | 0x04 | u16 rate_hz (0 stops; at most 20) | STREAM_ACK 0x84 (u16 rate), then SAMPLE frames carrying the STREAM's sequence |
 | SET_DAC | 0x05 | 12 bytes, below | DAC_RESULT 0x85 |
+| SET_WAVE | 0x06 | 40 bytes, below (minor 1) | DAC_RESULT 0x85 |
 | — | 0xFF | ERROR: u8 code, u8 request type, u8 board protocol version | |
 
 Error codes: 1 version mismatch (the frame's version byte is not the board's;
 the board's version is in the third byte), 2 unknown type, 3 bad length,
 4 bad value (channel, enable flag, non-finite level, request id 0, stream
-rate above 20), 5 busy (a SET_DAC is still being applied). The board always
+rate above 20; SET_WAVE: an arbitrary or unknown waveform, unknown flags),
+5 busy (a SET_DAC or SET_WAVE is still being applied). The board always
 frames its replies with its own version (so a version-1 request gets a
 version-2 ERROR 1); a host must check the version byte of every frame it
 receives and refuse to continue on a mismatch.
@@ -132,7 +149,7 @@ Requests are answered in order. A STREAM stays active until STREAM 0 or the
 session ends. SAMPLE frames for a stream are paced by the board; if the link
 is busy a sample is skipped, never queued.
 
-### INFO (44 bytes)
+### INFO (88 bytes; 44 from a 2.0 board)
 
 | Offset | Type | Field |
 |---|---|---|
@@ -156,11 +173,36 @@ is busy a sample is skipped, never queued.
 | 36 | f32 | DAC minimum, pin volts (connector minimum / gain: 0.05) |
 | 40 | f32 | DAC maximum, pin volts (connector maximum / gain: 1.00) |
 
+Minor 1, what SET_WAVE accepts (the waveform engine's own constants; build
+wave controls from these, not from host constants):
+
+| Offset | Type | Field |
+|---|---|---|
+| 44 | u8 | minor (1) |
+| 45 | u8 | wave flags accepted: bit 0 ramp down (sawtooth), bit 1 log sweep (chirp) |
+| 46 | u16 | waveforms SET_WAVE accepts, bit w = waveform w (0x00FF: DC..noise; 0 without DAC control) |
+| 48 | f32 | frequency minimum Hz (0.01): periodic, chirp start/stop |
+| 52 | f32 | frequency maximum Hz (10000) |
+| 56 | f32 | noise sample rate minimum Hz (1) |
+| 60 | f32 | noise sample rate maximum Hz (200000, the DAC update limit) |
+| 64 | u16 | staircase steps minimum (2) |
+| 66 | u16 | staircase steps maximum (256) |
+| 68 | u32 | staircase dwell minimum ms (10) |
+| 72 | u32 | staircase dwell maximum ms (20000) |
+| 76 | u32 | chirp sweep minimum ms (100) |
+| 80 | u32 | chirp sweep maximum ms (600000) |
+| 84 | u16 | square duty minimum, x65536 (656 = 1 %) |
+| 86 | u16 | square duty maximum, x65536 (64880 = 99 %) |
+
+Waveform numbers (as the station's `DAQ_DAC_COMMAND`): 0 DC, 1 square, 2 sine,
+3 triangle, 4 staircase, 5 sawtooth, 6 chirp, 7 noise, 8 arbitrary (station
+only).
+
 Hosts take the DAC limits from INFO; they are the board's own constants.
 Check the gain against the hardware: a board built with gain 1 but fitted
 with the x2 U19 rework puts twice the requested level on P10.
 
-### STATUS (80 bytes)
+### STATUS (224 bytes; 80 from a 2.0 board)
 
 | Offset | Type | Field |
 |---|---|---|
@@ -188,7 +230,53 @@ with the x2 U19 rework puts twice the requested level on P10.
 | +20 | u16 | DC code (0 when off or periodic) |
 | +22 | u16 | reserved |
 
-### SAMPLE (301 bytes)
+Minor 1, acquisition health. Status bytes are 0xFF before their first
+attempt; ages are 0xFFFFFFFF when nothing was ever sampled. Troubleshooting
+below explains each code.
+
+| Offset | Type | Field |
+|---|---|---|
+| 80 | u8 | minor (1) |
+| 81 | u8 | parts running: bit 0 STM32 analog path (ADC1/ADC4, DAC readback), bit 1 MCP3564R |
+| 82 | u8 | parts attempted at least once (same bits) |
+| 83 | u8 | MCP3564R engine: bits 0–3 state (0 stopped), bit 4 SPI DMA busy, bit 5 recovery pending |
+| 84 | u8 | `g_daq_board_init_status`: 0 ok, 1 ADC1, 2 ADC4, 3 DAC, 4 MCP3564R |
+| 85 | u8 | `g_mcp3564r_init_status`: 0 ok, 2 SPI transfer failed in HAL, 3 no device answer, 4 +12VA_EN read back low |
+| 86 | u8 | `g_mcp3564r_12v_enable_readback` (0/1) |
+| 87 | u8 | `g_daq_board_sample_status`: 0 ok, 1 ADC1, 2 ADC4, 3 DAC readback, 4 MCP3564R |
+| 88 | u16 | STATUS byte of the latest MCP3564R setup (0x13/0x17 healthy; 0x00/0xFF nobody answering; 0xFFFF none yet) |
+| 90 | u16 | reserved |
+| 92 | u32 | bring-up attempts |
+| 96 | u32 | attempts that left a part down |
+| 100 | u32 | acquisition cycles sampled |
+| 104 | u32 | acquisition cycles that failed (`g_daq_sample_fail_count`) |
+| 108 | u32 | ms until the next bring-up retry (0: none pending) |
+| 112 | u32 | age of the latest MCP3564R conversion, ms |
+| 116 | u32 | age of the latest STM32 analog reading, ms |
+| 120 | u32 | MCP3564R frames (1 kHz while the engine runs) |
+| 124 | u32 | scans whose DRDY never came (no conversions: device unpowered or IRQ line) |
+| 128 | u32 | invalid STATUS bytes during acquisition |
+| 132 | u32 | device re-initialisations after a fault |
+| 136 | u32 | re-initialisations that failed (retried every 100 ms) |
+| 140 | u32 | SPI DMA completions that never came |
+| 144 + 40c | | DAC channel c applied waveform (zero while off): |
+| +0 | u8 | waveform |
+| +1 | u8 | wave flags |
+| +2 | u8 | clamp flags: bit 0 offset, 1 amplitude, 2 frequency, 3 steps, 4 dwell, 5 lease, 6 duty, 7 sweep |
+| +3 | u8 | reserved |
+| +4 | u16 | staircase steps |
+| +6 | u16 | start phase, turns x65536 |
+| +8 | u16 | square duty, x65536 |
+| +10 | u16 | lease ms |
+| +12 | f32 | amplitude (peak), connector volts |
+| +16 | f32 | offset (DC: the level), connector volts |
+| +20 | f32 | requested frequency Hz (chirp start; noise sample rate) |
+| +24 | f32 | chirp stop frequency Hz |
+| +28 | f32 | actual frequency after timer quantisation, Hz |
+| +32 | u32 | staircase dwell ms |
+| +36 | u32 | chirp sweep ms |
+
+### SAMPLE (313 bytes; 301 from a 2.0 board)
 
 | Offset | Type | Field |
 |---|---|---|
@@ -201,7 +289,7 @@ with the x2 U19 rework puts twice the requested level on P10.
 | +0 | u8 | MCP3564R channel (0..7, 9 = P6 differential) |
 | +1 | u8 | flags: bit 0 valid, bit 1 over range high, bit 2 over range low |
 | +2 | u8 | unit of `calibrated`: 0 V, 1 kg, 2 psi |
-| +3 | u8 | reserved |
+| +3 | u8 | minor 1: why the entry has no current value: 0 ok, 1 acquisition not initialised, 2 MCP3564R bring-up failed (STATUS says why; retrying), 3 MCP3564R recovering from a fault, 4 no conversion of this channel yet, 5 older than 65.5 s (0 from a 2.0 board) |
 | +4 | u16 | age of the conversion, ms (65535 = older or never) |
 | +6 | i32 | ADC code |
 | +10 | f32 | ADC-pin volts |
@@ -211,6 +299,21 @@ with the x2 U19 rework puts twice the requested level on P10.
 | 216 | 17 x f32 | SAR_IN1..8 (V), ISENSE1/2 (V), ISENSE1/2 (A), VMON pin (V), IMON pin (V), input voltage (V), input current (A), ADC1 aux (V) |
 | 284 | u8 | DAC channels (2) |
 | 285 | 2 x (f32, f32) | per DAC channel: data register volts, ADC4 readback volts (NaN when off) |
+| 301 | u8 | minor (1) |
+| 302 | u8 | acquisition parts running (as STATUS byte 81) |
+| 303 | u8 | DAC channels on: bit c = channel c |
+| 304 | u8 | reserved |
+| 305 | 2 x f32 | per DAC channel: commanded level (DC level or waveform offset), P10 connector volts; NaN when off |
+
+DAC readback: both outputs have one. DAC1_OUT1 (PA4) and DAC1_OUT2 (PA5) are
+routed inside the STM32U5 to ADC4 (`ADC_CHANNEL_DAC1CH1_ADC4` /
+`ADC_CHANNEL_DAC1CH2_ADC4`, `DAC_CHIPCONNECT_BOTH`), read in the 100 ms
+STM32 analog pass while a channel is on. They measure the DAC pin, not P10:
+the board has no ADC on the U19 buffer outputs or the P10 nets (only a
+loopback cable from P10 to an analog input measures the connector).
+Connector volts are pin volts x INFO's gain, valid only once U19 is
+reworked. The same two readbacks are in the station's `DAQ_DAC_STATUS`
+(`readback_v` of each channel block).
 
 Channel meanings follow [loadcell-inputs.md](loadcell-inputs.md) and
 [analog-inputs.md](analog-inputs.md): CH0 is the 1000 kg load cell (P7,
@@ -261,6 +364,115 @@ ever stops an output the bench itself started.
 To hold a level, repeat the identical SET_DAC (a fresh request id each time)
 well inside the lease, for example every second for the default 3 s lease.
 An identical request refreshes the lease without restarting the output.
+
+### SET_WAVE (40 bytes, minor 1)
+
+The station's waveform parameters (DAQ-Board `docs/dac-waveforms.md`,
+GroundStation `daq_dac::plan_command`), with levels in connector volts. The
+reply is DAC_RESULT (its "requested level" is the offset). The same rules as
+SET_DAC: network-down gate, station priority, flight-state and ABORT stops,
+lease, and repeating the identical request (fresh request id) renews the
+lease without restarting the waveform or its phase.
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u8 | channel (0 = OUT1/PA4, 1 = OUT2/PA5) |
+| 1 | u8 | enable (1 drive, 0 off: the other fields are ignored) |
+| 2 | u8 | waveform 0..7 (INFO bit mask) |
+| 3 | u8 | flags: bit 0 ramp down (sawtooth), bit 1 log sweep (chirp) |
+| 4 | u16 | lease ms (0 = default 3000; clamped to 1000..10000) |
+| 6 | u16 | staircase steps (clamped 2..256) |
+| 8 | u16 | start phase, turns x65536 (periodic and chirp) |
+| 10 | u16 | square duty, x65536 (clamped 1..99 %) |
+| 12 | f32 | amplitude, peak, connector volts (ignored for DC) |
+| 16 | f32 | offset, connector volts (DC: the level) |
+| 20 | f32 | frequency Hz: periodic, chirp start, noise sample rate |
+| 24 | f32 | chirp stop frequency Hz |
+| 28 | u32 | staircase dwell ms per step |
+| 32 | u32 | chirp sweep ms |
+| 36 | u32 | request id, nonzero |
+
+## Troubleshooting: every MCP3564R channel invalid
+
+`status` (protocol 2.1) prints what is not running and why, with a hint;
+`read` adds the same lines when an entry is invalid, and every invalid entry
+carries its reason. Since 2.1 the acquisition never parks: a part that fails
+is retried with backoff (0.1 s doubling to 5 s), the STM32 analog path runs
+while the MCP3564R is down (and the reverse), and an MCP3564R that does not
+answer its setup is reported (status 3) instead of started.
+
+### Reading the diagnostics over SWD now (any firmware, no halt)
+
+Older firmware (protocol 2.0, e.g. dev `846b041`) parks the acquisition
+thread after one failed bring-up and reports nothing over the bench link.
+Its globals can be read live through the same ST-Link, without halting or
+resetting the board (`mode=HOTPLUG` attaches without a reset; memory reads go
+through the debug port while the core runs). Use the ELF of the firmware
+that is actually flashed (same commit and build directory):
+
+```sh
+ELF=build/Release_Script/DAQ-Board.elf
+for s in g_daq_board_init_status g_mcp3564r_init_status g_mcp3564r_12v_enable_readback \
+         g_daq_init_fail_count g_daq_sample_fail_count g_daq_sample_ok_count \
+         g_daq_board_sample_status g_daq_raw_samples_drained_count g_mcp3564r_dma_timeout_count; do
+  addr=$(arm-none-eabi-nm "$ELF" | awk -v s="$s" '$3 == s {print $1}')
+  echo "$s @ 0x$addr"
+  STM32_Programmer_CLI -c port=SWD mode=HOTPLUG -r32 0x$addr 4
+done
+# The 12-word MCP3564R frame-engine counters, and the bench capture flag (1 byte):
+STM32_Programmer_CLI -c port=SWD mode=HOTPLUG -r32 0x$(arm-none-eabi-nm "$ELF" | awk '$3 == "g_mcp3564r_diag" {print $1}') 48
+STM32_Programmer_CLI -c port=SWD mode=HOTPLUG -r8 0x$(arm-none-eabi-nm "$ELF" | awk '$3 == "g_daq_bench_capture" {print $1}') 1
+```
+
+Read twice a few seconds apart: counters that move matter more than values.
+On dev `846b041` Release the addresses are, for example,
+`g_daq_board_init_status` 0x200000f4, `g_mcp3564r_init_status` 0x2000011c,
+`g_mcp3564r_12v_enable_readback` 0x20000118, `g_daq_init_fail_count`
+0x200b8804, `g_daq_sample_fail_count` 0x200b8808, `g_daq_sample_ok_count`
+0x200b880c, `g_mcp3564r_diag` 0x200b88c4; any rebuild can move them, so take
+them from `nm`.
+
+| Symbol | Value | Meaning |
+|---|---|---|
+| `g_daq_board_init_status` | 0xFFFFFFFF | bring-up never finished (thread not started, or still inside it) |
+| | 0 | bring-up succeeded |
+| | 1 / 2 | STM32 ADC1 / ADC4 calibration failed: VDDA (+3V3A) missing or the ADC clock; 2.0 firmware then stops all acquisition |
+| | 3 | DAC init (cannot fail today) |
+| | 4 | MCP3564R bring-up failed: see `g_mcp3564r_init_status` |
+| `g_mcp3564r_init_status` | 0xFFFFFFFF | never attempted (an earlier stage failed) |
+| | 0 | setup transfers completed. 2.0 firmware does not check that the device answered, so 0 does **not** prove an MCP3564R is there |
+| | 2 | a setup SPI transfer failed in HAL (error or timeout) |
+| | 3 | (2.1) transfers done but no valid STATUS byte: device absent, unpowered, or MISO stuck |
+| | 4 | +12VA_EN (PC4) read back low after being driven high |
+| `g_mcp3564r_12v_enable_readback` | 1 / 0 / 0xFFFFFFFF | PC4 logic level after enabling / stuck low / not reached. Not a +12VA voltage measurement |
+| `g_daq_init_fail_count` | 0 / 1 | 1 on 2.0 firmware = acquisition parked for good (power-cycle after fixing the cause); 2.1 counts every failed retry |
+| `g_daq_sample_ok_count` | rising | the acquisition loop runs (about 500/s) |
+| `g_daq_sample_fail_count` | rising | a sample pass fails every cycle: see `g_daq_board_sample_status` (cannot happen today; stays 0) |
+| `g_daq_raw_samples_drained_count` | rising | MCP3564R conversions reach the acquisition thread |
+| `g_mcp3564r_diag` words 0–6 | frames, frames skipped, slots skipped, scans timed out, STATUS faults, unexpected channels, recoveries | frames rising at 1000/s = engine running; scans timed out rising at about the same rate = DRDY never asserts (no conversions); STATUS faults and recoveries rising together = the device answers garbage and is re-initialised in a loop |
+| `g_mcp3564r_dma_timeout_count` | rising | SPI DMA completions lost |
+| `g_daq_bench_capture` | 1 while the bench tool is connected | 0 during a session = the bench never sees samples (link problem) |
+
+Reading the picture "every MCP channel invalid, never, code 0":
+
+1. `g_daq_sample_ok_count` stuck at 0 and `g_daq_init_fail_count` = 1:
+   bring-up failed and 2.0 firmware parked acquisition (the STM32 analog
+   values in `read` stay at 0 too). `g_daq_board_init_status` and
+   `g_mcp3564r_init_status` name the stage.
+2. `g_daq_sample_ok_count` rising, `g_daq_raw_samples_drained_count` flat,
+   `g_mcp3564r_diag` frames and scans timed out both rising: the MCP3564R
+   was configured "successfully" (2.0 cannot tell) but never converts. The
+   usual cause on the bench is power: with only the ST-Link connected the
+   MCP3564R and the analog rails are not supplied. Power the board from its
+   main input (VMAIN, 12–16.8 V), then check +12VA and ADC_IRQ (PB10).
+3. STATUS faults and recoveries rising: the device answers with invalid
+   STATUS bytes (wrong address, a noisy SPI line).
+4. Drained count rising and `g_daq_bench_capture` = 1, yet the bench shows
+   nothing: a bench-path fault; report it with these numbers.
+
+The MCP3564R reference (about 2.2 V on the current board instead of the
+nominal 2.4 V until its repair) only scales MCP volts by about 9 %; nothing
+in bring-up or acquisition checks it, so it cannot make channels invalid.
 
 ## Host tool
 

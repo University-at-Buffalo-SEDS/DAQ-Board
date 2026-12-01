@@ -48,9 +48,40 @@ typedef struct
 } mcp3564r_diag_t;
 
 extern mcp3564r_diag_t g_mcp3564r_diag;
+/* g_mcp3564r_init_status: UINT32_MAX before the first attempt, then the
+ * latest attempt's outcome (docs/stlink-bench.md, troubleshooting). */
+#define MCP3564R_INIT_OK 0U
+#define MCP3564R_INIT_SPI 2U        /* a setup SPI transfer failed in HAL (error/timeout) */
+#define MCP3564R_INIT_NO_DEVICE 3U  /* transfers done, but no valid STATUS byte: device absent/unpowered */
+#define MCP3564R_INIT_ENABLE_LOW 4U /* +12VA_EN (PC4) read back low after driving it high */
+extern volatile uint32_t g_mcp3564r_init_status;
 /* GPIO enable-level readback only, NOT a measurement of the +12VA rail.
  * UINT32_MAX before initialization, then0/1. Init status4 means stuck low. */
 extern volatile uint32_t g_mcp3564r_12v_enable_readback;
+/* STATUS byte of the latest device setup's ADCDATA read (UINT32_MAX: none
+ * yet). 0x13/0x17 healthy (0x12/0x16 just after RESET); 0x00/0xFF is a
+ * floating or stuck MISO: no device answering. */
+extern volatile uint32_t g_mcp3564r_last_status;
+/* Device re-initialisations (after a STATUS/DMA fault) that failed. */
+extern volatile uint32_t g_mcp3564r_recovery_failures;
+
+#define MCP3564R_SETUP_OK 0
+#define MCP3564R_SETUP_SPI 1
+#define MCP3564R_SETUP_NO_DEVICE 2
+/* The STATUS byte carries the device address (01): bits 7:6 clear and
+ * STAT[5:3] = 010. Pure, for host tests. */
+static inline int mcp3564r_status_answers(uint8_t status) { return (status & 0xF8U) == 0x10U; }
+
+/* Frame engine state for diagnostics (thread context). */
+typedef struct
+{
+  uint8_t state;           /* engine state; 0 = stopped */
+  uint8_t dma_busy;
+  uint8_t recovery_needed; /* a fault is waiting for device re-initialisation */
+  uint8_t sample_seen;     /* any conversion drained since init */
+  uint32_t last_sample_ms; /* HAL tick of the latest drained conversion */
+} mcp3564r_health_t;
+void mcp3564r_health(mcp3564r_health_t *health);
 /* Explicit stalled-DMA recoveries; never a synthetic conversion/sample. */
 extern volatile uint32_t g_mcp3564r_dma_timeout_count;
 

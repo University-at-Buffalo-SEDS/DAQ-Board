@@ -34,6 +34,12 @@
 #define MCP3564R_SAMPLE_QUEUE_DEPTH (128U)
 /* Fault deadline, not sample cadence: a 10-byte burst takes 8 us. */
 #define MCP3564R_DMA_TIMEOUT_MS (20U)
+/* Thread-context (engine stopped) transfers: at most 10 bytes, microseconds.
+ * The deadline only bounds a HAL fault, so a retry never stalls the
+ * acquisition thread for long. */
+#define MCP3564R_BLOCKING_TIMEOUT_MS (50U)
+/* A device re-initialisation that failed is retried no faster than this. */
+#define MCP3564R_RECOVERY_RETRY_MS (100U)
 /* The die temperature is measured only in FILL; LAUNCH keeps the last value
  * for the length of a launch window instead of reporting NaN. */
 #define MCP3564R_TEMPERATURE_FRESH_MS 2000U
@@ -91,6 +97,17 @@ typedef struct
 } mcp3564r_context_t;
 
 static mcp3564r_context_t g_mcp3564r;
+/* Thread side, outside the context (tools/loadcell_plot.py reads its fixed
+ * layout over SWD): HAL tick of the latest drained conversion, and of the
+ * latest failed recovery (retry spacing). */
+typedef struct
+{
+  uint32_t last_sample_ms;
+  uint32_t recovery_failed_ms;
+  uint8_t sample_seen;
+  uint8_t recovery_failed;
+} mcp3564r_thread_state_t;
+static mcp3564r_thread_state_t g_mcp3564r_thread;
 static volatile uint8_t g_kg50_input_requested;
 static volatile uint8_t g_kg50_input_active;
 static volatile uint8_t g_profile_requested;
@@ -98,6 +115,8 @@ mcp3564r_diag_t g_mcp3564r_diag;
 volatile uint32_t g_mcp3564r_init_status = UINT32_MAX;
 volatile uint32_t g_mcp3564r_dma_timeout_count;
 volatile uint32_t g_mcp3564r_12v_enable_readback = UINT32_MAX;
+volatile uint32_t g_mcp3564r_last_status = UINT32_MAX;
+volatile uint32_t g_mcp3564r_recovery_failures;
 static uint8_t g_mcp3564r_tx_frame[MCP3564R_DMA_ALIGNMENT] MCP3564R_DMA_ALIGN;
 static uint8_t g_mcp3564r_rx_frame[MCP3564R_DMA_ALIGNMENT] MCP3564R_DMA_ALIGN;
 
@@ -449,35 +468,57 @@ void mcp3564r_data_ready_callback(uint16_t pin)
 }
 
 /* ---- Thread-context device access (engine stopped) ------------------------- */
-static HAL_StatusTypeDef mcp3564r_blocking(const uint8_t *tx, uint16_t length)
+/* rx[0] of every command is the device STATUS byte. */
+static HAL_StatusTypeDef mcp3564r_blocking(const uint8_t *tx, uint16_t length, uint8_t *status)
 {
-  uint8_t rx[DAQ_ACQ_CONFIG_BURST_BYTES];
+  uint8_t rx[DAQ_ACQ_CONFIG_BURST_BYTES] = {0};
   if (length > sizeof(rx)) return HAL_ERROR;
   mcp3564r_select();
-  const HAL_StatusTypeDef status = HAL_SPI_TransmitReceive(g_mcp3564r.spi, (uint8_t *)tx, rx, length, 1000U);
+  const HAL_StatusTypeDef result =
+      HAL_SPI_TransmitReceive(g_mcp3564r.spi, (uint8_t *)tx, rx, length, MCP3564R_BLOCKING_TIMEOUT_MS);
   mcp3564r_deselect();
-  return status;
+  if (status != NULL) *status = rx[0];
+  return result;
 }
 
-static HAL_StatusTypeDef mcp3564r_device_setup(void)
+/* MCP3564R_SETUP_*: the SPI transfers completed, and the device answered
+ * with a STATUS byte carrying its address (STAT[5:3] = 010 for address 01,
+ * bits 7:6 clear). A missing, unpowered or unclocked device leaves MISO at
+ * 0x00 or 0xFF, which a SPI master alone cannot tell from a reply. The
+ * POR/CRC/DR bits are not checked here: right after RESET they may be low. */
+static int mcp3564r_device_setup(void)
 {
   static const uint8_t reset = MCP3564R_CMD_RESET;
   static const uint8_t read[MCP3564R_DMA_FRAME_SIZE] = {MCP3564R_CMD_READ};
   uint8_t burst[DAQ_ACQ_CONFIG_BURST_BYTES];
+  uint8_t status = 0U;
   g_mcp3564r.loaded_profile = g_profile_requested;
   const daq_acq_scan_t fast = daq_acq_fast_scan(g_mcp3564r.loaded_profile);
   daq_acq_config_burst(&fast, burst);
-  HAL_StatusTypeDef status = mcp3564r_blocking(&reset, 1U);
-  if (status == HAL_OK) status = mcp3564r_blocking(burst, sizeof(burst));
+  HAL_StatusTypeDef result = mcp3564r_blocking(&reset, 1U, NULL);
+  if (result == HAL_OK) result = mcp3564r_blocking(burst, sizeof(burst), NULL);
   /* Consume any stale ADCDATA/IRQ indication before the first frame. */
-  if (status == HAL_OK) status = mcp3564r_blocking(read, sizeof(read));
-  return status;
+  if (result == HAL_OK) result = mcp3564r_blocking(read, sizeof(read), &status);
+  if (result != HAL_OK) return MCP3564R_SETUP_SPI;
+  g_mcp3564r_last_status = status;
+  return mcp3564r_status_answers(status) ? MCP3564R_SETUP_OK : MCP3564R_SETUP_NO_DEVICE;
 }
 
 UINT mcp3564r_init(SPI_HandleTypeDef *spi)
 {
   if (spi == NULL) return TX_PTR_ERROR;
+  /* A retry after a failed attempt: the engine never started, but a timed
+   * out transfer may have left the HAL handle busy. */
+  static uint8_t attempted;
+  if (attempted)
+  {
+    acq_engine_stop();
+    (void)HAL_SPI_Abort(spi);
+    mcp3564r_deselect();
+  }
+  attempted = 1U;
   memset(&g_mcp3564r, 0, sizeof(g_mcp3564r));
+  memset(&g_mcp3564r_thread, 0, sizeof(g_mcp3564r_thread));
   g_kg50_input_active = g_kg50_input_requested;
   g_mcp3564r.spi = spi;
   g_mcp3564r.temperature_c = NAN;
@@ -491,12 +532,13 @@ UINT mcp3564r_init(SPI_HandleTypeDef *spi)
     HAL_GPIO_ReadPin(EN_12V_GPIO_Port, EN_12V_Pin) == GPIO_PIN_SET ? 1U : 0U;
   if (g_mcp3564r_12v_enable_readback == 0U)
   {
-    g_mcp3564r_init_status = 4U;
+    g_mcp3564r_init_status = MCP3564R_INIT_ENABLE_LOW;
     return TX_NOT_DONE;
   }
-  if (mcp3564r_device_setup() != HAL_OK)
+  const int setup = mcp3564r_device_setup();
+  if (setup != MCP3564R_SETUP_OK)
   {
-    g_mcp3564r_init_status = 2U;
+    g_mcp3564r_init_status = setup == MCP3564R_SETUP_NO_DEVICE ? MCP3564R_INIT_NO_DEVICE : MCP3564R_INIT_SPI;
     return TX_NOT_DONE;
   }
   acq_timer_start();
@@ -521,6 +563,11 @@ HAL_StatusTypeDef mcp3564r_start_dma(void)
   if (g_mcp3564r.recovery_needed != 0U)
   {
     acq_engine_stop();
+    /* A device that keeps failing (unplugged, unpowered) is retried every
+     * MCP3564R_RECOVERY_RETRY_MS, not every acquisition cycle. */
+    if (g_mcp3564r_thread.recovery_failed &&
+        (uint32_t)(HAL_GetTick() - g_mcp3564r_thread.recovery_failed_ms) < MCP3564R_RECOVERY_RETRY_MS)
+      return HAL_ERROR;
     /* HAL may still own a partially launched DMA after an asynchronous error.
      * Do not release buffers/CS or reconfigure until abort confirms quiescence. */
     if (HAL_SPI_Abort(g_mcp3564r.spi) != HAL_OK) return HAL_ERROR;
@@ -528,7 +575,14 @@ HAL_StatusTypeDef mcp3564r_start_dma(void)
     g_mcp3564r.dma_busy = 0U;
     g_mcp3564r.op = OP_NONE;
     /* A POR/CRC fault may have reset FORMAT, IRQ and FASTCMD too. */
-    if (mcp3564r_device_setup() != HAL_OK) return HAL_ERROR;
+    if (mcp3564r_device_setup() != MCP3564R_SETUP_OK)
+    {
+      g_mcp3564r_thread.recovery_failed = 1U;
+      g_mcp3564r_thread.recovery_failed_ms = HAL_GetTick();
+      ++g_mcp3564r_recovery_failures;
+      return HAL_ERROR;
+    }
+    g_mcp3564r_thread.recovery_failed = 0U;
     g_mcp3564r.recovery_needed = 0U;
     ++g_mcp3564r_diag.recoveries;
     acq_engine_run();
@@ -609,6 +663,8 @@ UINT mcp3564r_get_sample(mcp3564r_sample_t *sample)
   sample->raw_value = sample->voltage_v;
   if (valid)
   {
+    g_mcp3564r_thread.last_sample_ms = now_ms;
+    g_mcp3564r_thread.sample_seen = 1U;
     sample->sample_us = daq_acq_project_us(now_us, entry.t_us - g_mcp3564r.hal_offset_us);
     sample->monotonic_ms = sample->sample_us / 1000U;
     sample->frame = entry.frame;
@@ -616,6 +672,19 @@ UINT mcp3564r_get_sample(mcp3564r_sample_t *sample)
     sample->slot = (uint8_t)((entry.meta >> 1U) & 1U);
   }
   return TX_SUCCESS;
+}
+
+void mcp3564r_health(mcp3564r_health_t *health)
+{
+  if (health == NULL) return;
+  const uint32_t mask = __get_PRIMASK();
+  __disable_irq();
+  health->state = g_mcp3564r.state;
+  health->dma_busy = g_mcp3564r.dma_busy;
+  health->recovery_needed = g_mcp3564r.recovery_needed;
+  health->sample_seen = g_mcp3564r_thread.sample_seen;
+  health->last_sample_ms = g_mcp3564r_thread.last_sample_ms;
+  if (mask == 0U) __enable_irq();
 }
 
 uint8_t mcp3564r_pending_samples(void)

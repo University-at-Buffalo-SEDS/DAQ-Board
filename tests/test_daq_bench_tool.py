@@ -61,6 +61,168 @@ def sample_fixture():
                     [1.0, None], [0.998046875, None])
 
 
+def minor1_info():
+    i = P.default_info()
+    i.minor, i.wave_mask, i.wave_flags = 1, 0xFF, 3
+    i.frequency_hz, i.noise_rate_hz = (P.f32(0.01), 10000.0), (1.0, 200000.0)
+    i.steps, i.dwell_ms, i.sweep_ms, i.duty_q16 = (2, 256), (10, 20000), (100, 600000), (656, 64880)
+    return i
+
+
+def acq_fixture(**kw):
+    a = dict(ready=P.PART_ADC, tried=P.PART_ADC | P.PART_MCP, mcp_engine_state=0, mcp_dma_busy=False,
+             mcp_recovery_needed=False, board_init_status=4, mcp_init_status=2, en12v_readback=1,
+             sample_status=0, mcp_last_status=None, init_attempts=3, init_failures=3, sample_ok=500,
+             sample_fail=0, retry_in_ms=400, mcp_sample_age_ms=None, analog_sample_age_ms=40,
+             mcp_frames=0, mcp_scans_timed_out=0, mcp_status_faults=0, mcp_recoveries=0,
+             mcp_recovery_failures=0, mcp_dma_timeouts=0)
+    a.update(kw)
+    return P.AcqStatus(**a)
+
+
+def wave_fixture():
+    return [P.WaveStatus(P.WAVE_SINE, 0, 0x04, 0, 16384, 0, 3000, 0.5, 1.0, 10.0, 0.0, 10.0, 0, 0),
+            P.WaveStatus(0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0)]
+
+
+class Minor1Tests(unittest.TestCase):
+    def test_sample_reasons_and_commanded_levels(self):
+        s = sample_fixture()
+        s.mcp[0] = P.McpEntry(0, 0, 1, None, 0, None, None, None, P.REASON_MCP_FAULT)
+        s.minor, s.acq_ready, s.dac_active, s.dac_setpoint_v = 1, P.PART_ADC, 1, [1.25, None]
+        raw = P.encode_sample(s)
+        self.assertEqual(len(raw), P.SAMPLE_BYTES)
+        back = P.parse_sample(raw)
+        self.assertEqual(back, s)
+        self.assertEqual(back.mcp[0].reason_name, "MCP3564R fault")
+        old = P.parse_sample(raw[:P.SAMPLE_BASE_BYTES])  # a 2.0 board
+        self.assertEqual((old.minor, old.dac_setpoint_v), (0, [None, None]))
+        self.assertEqual(P.McpEntry(0, 0, 0, None, 0, None, None, None).reason_name,
+                         "no value (board does not report why)")
+
+    def test_set_wave_round_trip_and_host_checks(self):
+        w = P.SetWave(channel=1, enable=True, waveform=P.WAVE_CHIRP, amplitude_v=0.5, offset_v=1.0,
+                      frequency_hz=10.0, frequency_stop_hz=1000.0, sweep_ms=10000, phase_q16=P.phase_q16(90),
+                      flags=P.FLAG_LOG_SWEEP, lease_ms=3000, request_id=7)
+        raw = P.build_set_wave(w)
+        self.assertEqual(len(raw), P.SET_WAVE_BYTES)
+        self.assertEqual(P.parse_set_wave(raw), w)
+        self.assertEqual(P.phase_q16(90), 16384)
+        self.assertEqual(P.duty_q16(25), 16384)
+        info = minor1_info()
+        P.check_wave(w, info)
+        for bad in (P.SetWave(0, True, P.WAVE_SINE, amplitude_v=0.95, offset_v=1.1),   # 2.05 V peak
+                    P.SetWave(0, True, P.WAVE_SINE, amplitude_v=-0.1, offset_v=1.0),
+                    P.SetWave(0, True, P.WAVE_DC, offset_v=2.01)):
+            with self.assertRaises(P.LimitError):
+                P.check_wave(bad, info)
+        P.check_wave(P.SetWave(0, True, P.WAVE_SQUARE, amplitude_v=0.9, offset_v=1.05), info)  # 0.15..1.95
+        with self.assertRaises(P.ProtocolError):
+            P.build_set_wave(P.SetWave(0, True, 8, offset_v=1.0, request_id=1))  # arbitrary
+        with self.assertRaises(P.ProtocolError):
+            P.waveform_number("ramp")
+        self.assertEqual(P.waveform_number("Staircase"), P.WAVE_STAIRCASE)
+
+    def test_acquisition_problem_text(self):
+        spi = P.acquisition_problems(acq_fixture(ready=0, board_init_status=1))
+        self.assertEqual(spi[0][0], "STM32 analog acquisition not running: STM32 ADC1 calibration failed")
+        self.assertEqual(spi[1][0], "acquisition not running: MCP3564R device setup failed "
+                                    "(SPI transfer error/timeout in HAL)")
+        self.assertIn("Next retry in 0.4 s", spi[1][1])
+        mcp_only = P.acquisition_problems(acq_fixture())
+        self.assertEqual([m[0] for m in mcp_only], ["MCP3564R not running: MCP3564R device setup failed "
+                                                    "(SPI transfer error/timeout in HAL)"])
+        absent = P.acquisition_problems(acq_fixture(mcp_init_status=3, mcp_last_status=0xFF))
+        self.assertTrue(absent[0][0].startswith("MCP3564R not running: MCP3564R did not answer"))
+        self.assertIn("0xFF", absent[0][1])
+        adc = P.acquisition_problems(acq_fixture(ready=P.PART_MCP, board_init_status=1))
+        self.assertEqual(adc[0][0], "STM32 analog acquisition not running: STM32 ADC1 calibration failed")
+        quiet = P.acquisition_problems(acq_fixture(ready=3, mcp_init_status=0, mcp_scans_timed_out=50))
+        self.assertIn("DRDY", quiet[0][0])
+        self.assertEqual(P.acquisition_problems(acq_fixture(ready=3, mcp_init_status=0,
+                                                            mcp_sample_age_ms=2)), [])
+        self.assertEqual(P.acquisition_problems(None), [])
+
+    def test_cli_status_and_read_print_reasons(self):
+        st = P.Status(99, False, False, 0xFF, 0, 3.3, 63, 1240, 0, 10, 2, [
+            P.DacStatus(True, 1, 0, 0, 77, 1.0, 0.5, 0.5, 0),
+            P.DacStatus(False, 0, 0, 0, 0, None, None, None, 0)], acq_fixture(ready=0, board_init_status=2),
+            wave_fixture())
+        out = io.StringIO()
+        daq_bench.print_status(P.parse_status(P.encode_status(st)), out)
+        text = out.getvalue()
+        self.assertIn("acquisition: NOT running", text)
+        self.assertIn("acquisition not running: MCP3564R device setup failed (SPI", text)
+        self.assertIn("hint: SPI2/GPDMA", text)
+        self.assertIn("waveform: sine offset 1.0000 V amplitude 0.5000 V", text)
+        self.assertIn("[clamped: frequency]", text)
+        s = sample_fixture()
+        s.mcp[2] = P.McpEntry(2, 0, 0, None, 0, None, None, None, P.REASON_NOT_STARTED)
+        s.minor, s.dac_setpoint_v = 1, [1.0, None]
+        out = io.StringIO()
+        daq_bench.print_sample(s, out)
+        self.assertIn("CH2: pin - V", out.getvalue())
+        self.assertIn("INVALID (acquisition not initialised)", out.getvalue())
+        self.assertIn("DAC1 (OUT1): commanded 1.0000 V (P10)", out.getvalue())
+        self.assertIn("DAC2 (OUT2): commanded - V (P10)", out.getvalue())
+        out = io.StringIO()
+        daq_bench.print_acquisition(None, out)
+        self.assertIn("protocol 2.0", out.getvalue())
+
+    def test_ui_capability_and_field_mapping(self):
+        import bench_waveforms as W
+        d = minor1_info().to_dict()
+        self.assertEqual(W.supported_shapes(d), ["dc", "sine", "square", "triangle", "sawtooth",
+                                                 "staircase", "chirp", "noise"])
+        self.assertEqual(W.supported_shapes(P.default_info().to_dict()), [])  # a 2.0 board
+        noise = {f.key: (f.lo, f.hi) for f in W.fields_for("noise", d)}
+        self.assertEqual(noise["frequency_hz"], (1.0, 200000.0))
+        stairs = {f.key: (f.lo, f.hi) for f in W.fields_for("staircase", d)}
+        self.assertEqual((stairs["steps"], stairs["dwell_ms"]), ((2, 256), (10, 20000)))
+        chirp = P.wave_from_values(1, "chirp", {"offset_v": 1.0, "amplitude_v": 0.5, "frequency_hz": 10.0,
+                                                "stop_hz": 1000.0, "sweep_s": 10.0, "log_sweep": True,
+                                                "phase_deg": 90.0}, 3000)
+        self.assertEqual((chirp.waveform, chirp.frequency_stop_hz, chirp.sweep_ms, chirp.flags, chirp.phase_q16,
+                          chirp.lease_ms, chirp.steps), (P.WAVE_CHIRP, 1000.0, 10000, P.FLAG_LOG_SWEEP, 16384, 3000, 0))
+        sq = P.wave_from_values(0, "square", {"offset_v": 1.05, "amplitude_v": 0.9, "frequency_hz": 50.0,
+                                              "duty_pct": 25.0, "ramp_down": True})
+        self.assertEqual((sq.duty_q16, sq.flags, sq.lease_ms), (16384, 0, 0))
+        st = P.wave_from_values(0, "staircase", {"offset_v": 1.0, "amplitude_v": 0.5, "steps": 4,
+                                                 "dwell_ms": 250, "frequency_hz": 9.0})
+        self.assertEqual((st.steps, st.dwell_ms, st.frequency_hz), (4, 250, 0.0))
+
+    def test_hold_wave_sends_set_wave_and_renews_the_lease(self):
+        client, _board, clock = sim()
+        client.hello()
+        client.info = minor1_info()
+        sent = []
+
+        def fake_request(type_, payload=b"", expect=None, retries=None):
+            w = P.parse_set_wave(payload)
+            sent.append((type_, expect, w))
+            return P.Frame(P.VERSION, P.DAC_RESULT, 1, P.encode_dac_result(
+                P.DacResult(w.channel, 0, True, w.offset_v, None, w.request_id, 0)))
+
+        client.request = fake_request
+        r = client.hold_wave(1, "sine", {"offset_v": 1.0, "amplitude_v": 0.5, "frequency_hz": 10.0})
+        self.assertTrue(r.ok)
+        self.assertEqual((sent[0][0], sent[0][1], sent[0][2].waveform, sent[0][2].lease_ms),
+                         (P.SET_WAVE, P.DAC_RESULT, P.WAVE_SINE, 3000))
+        clock.t += 1.1
+        self.assertEqual(client.keepalive_tick(), 1)
+        first, again = sent[0][2], sent[1][2]
+        self.assertNotEqual(first.request_id, again.request_id)
+        self.assertEqual((again.waveform, again.amplitude_v, again.frequency_hz), (first.waveform, 0.5, 10.0))
+        with self.assertRaises(P.LimitError):
+            client.hold_wave(0, "sine", {"offset_v": 1.9, "amplitude_v": 0.5, "frequency_hz": 1.0})
+
+    def test_client_refuses_set_wave_on_2_0_firmware(self):
+        client, _board, _clock = sim()
+        client.hello()
+        with self.assertRaises(BenchError):
+            client.set_wave(P.SetWave(0, True, P.WAVE_SINE, amplitude_v=0.1, offset_v=1.0, frequency_hz=1.0))
+
+
 class CodecTests(unittest.TestCase):
     def test_crc_matches_zlib_and_golden_frame(self):
         self.assertEqual(P.crc32(b"123456789"), 0xCBF43926)
@@ -75,16 +237,23 @@ class CodecTests(unittest.TestCase):
     def test_round_trip_every_message(self):
         info = P.default_info()
         self.assertEqual(P.parse_info(P.encode_info(info)), info)
-        self.assertEqual(len(P.encode_info(info)), P.INFO_BYTES)
+        self.assertEqual(len(P.encode_info(info)), P.INFO_BASE_BYTES)  # minor 0: a 2.0 board
+        info1 = minor1_info()
+        self.assertEqual(len(P.encode_info(info1)), P.INFO_BYTES)
+        self.assertEqual(P.parse_info(P.encode_info(info1)), info1)
         st = P.Status(99, True, False, 0xFF, 8, 3.3125, 63, 1240, 0, 10, 2, [
             P.DacStatus(True, 1, 0, 0, 77, 1.25, 0.625244140625, 0.62353515625, 776),
             P.DacStatus(False, 0, 6, 8, 78, None, None, None, 0)])
+        raw = P.encode_status(st)
+        self.assertEqual(len(raw), P.STATUS_BASE_BYTES)  # a 2.0 board: no acquisition block
+        self.assertEqual(P.parse_status(raw), st)
+        st.acq, st.wave = acq_fixture(), wave_fixture()
         raw = P.encode_status(st)
         self.assertEqual(len(raw), P.STATUS_BYTES)
         self.assertEqual(P.parse_status(raw), st)
         s = sample_fixture()
         raw = P.encode_sample(s)
-        self.assertEqual(len(raw), P.SAMPLE_BYTES)
+        self.assertEqual(len(raw), P.SAMPLE_BASE_BYTES)  # minor 0, as a 2.0 board sends it
         back = P.parse_sample(raw)
         self.assertEqual(back, s)
         self.assertEqual(back.mcp[3].age_ms, None)
@@ -107,13 +276,22 @@ class CodecTests(unittest.TestCase):
             P.encode_frame(P.READ, 1, bytes(P.PAYLOAD_MAX + 1))
         big = P.encode_frame(P.READ, 1, bytes(P.PAYLOAD_MAX))
         self.assertEqual(len(P.Decoder().feed(big)[0].payload), P.PAYLOAD_MAX)
-        for parse, n in ((P.parse_info, P.INFO_BYTES), (P.parse_status, P.STATUS_BYTES),
-                         (P.parse_sample, P.SAMPLE_BYTES), (P.parse_dac_result, P.DAC_RESULT_BYTES),
+        for parse, n in ((P.parse_dac_result, P.DAC_RESULT_BYTES),
                          (P.parse_error, P.ERROR_BYTES), (P.parse_set_dac, P.SET_DAC_BYTES),
-                         (P.parse_stream, P.STREAM_BYTES)):
+                         (P.parse_set_wave, P.SET_WAVE_BYTES), (P.parse_stream, P.STREAM_BYTES)):
             for bad in (n - 1, n + 1):
                 with self.assertRaises(P.ProtocolError, msg=parse.__name__):
                     parse(bytes(bad))
+        # Extended replies: the 2.0 length, or the minor-1 length and longer
+        # (a later minor appends); anything between is refused.
+        for parse, base, full in ((P.parse_info, P.INFO_BASE_BYTES, P.INFO_BYTES),
+                                  (P.parse_status, P.STATUS_BASE_BYTES, P.STATUS_BYTES),
+                                  (P.parse_sample, P.SAMPLE_BASE_BYTES, P.SAMPLE_BYTES)):
+            for bad in (base - 1, base + 1, full - 1):
+                with self.assertRaises(P.ProtocolError, msg=parse.__name__):
+                    parse(bytes(bad))
+        for n in (P.INFO_BYTES, P.INFO_BYTES + 4):
+            P.parse_info(bytes(n))
         with self.assertRaises(P.ProtocolError):
             P.build_stream(21)
         with self.assertRaises(P.ProtocolError):

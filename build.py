@@ -1181,6 +1181,7 @@ def main() -> None:
                 run_network_simulation,
                 run_network_qualification,
                 run_unacknowledged_can_simulation,
+                run_mcp_absent_simulation,
             )
             _run_test_stage(ui, results, "Docker readiness", require_docker)
             _run_test_stage(
@@ -1210,6 +1211,12 @@ def main() -> None:
             _run_test_stage(
                 ui, results, "Disconnected CAN survival",
                 lambda: run_unacknowledged_can_simulation(
+                    ui, cfg.repo_root, "stm32u5", cfg.build_subdir
+                ),
+            )
+            _run_test_stage(
+                ui, results, "MCP3564R absent: acquisition retry and report",
+                lambda: run_mcp_absent_simulation(
                     ui, cfg.repo_root, "stm32u5", cfg.build_subdir
                 ),
             )

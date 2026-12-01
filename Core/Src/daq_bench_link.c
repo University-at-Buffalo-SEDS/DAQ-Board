@@ -2,6 +2,7 @@
 
 #ifdef DAQ_BENCH_LINK
 
+#include "daq_acq_health.h"
 #include "daq_adc1.h"
 #include "daq_bench_proto.h"
 #include "daq_dac.h"
@@ -151,7 +152,29 @@ static void op_status(void *user, daq_bench_status_t *out)
     out->dac[c].output_v = info.ch[c].output_v;
     out->dac[c].readback_v = info.ch[c].readback_v;
     out->dac[c].code = info.ch[c].code;
+    if (info.ch[c].active) {
+      const daq_dac_config_t *k = &info.ch[c].config;
+      out->wave[c] = (daq_bench_wave_t){
+          .waveform = k->waveform, .flags = k->flags, .clamp_flags = k->clamp_flags, .steps = k->steps,
+          .phase_q16 = k->phase_q16, .duty_q16 = k->duty_q16, .lease_ms = k->lease_ms,
+          .amplitude_v = daq_dac_pin_to_connector(k->amplitude_v), .offset_v = daq_dac_pin_to_connector(k->offset_v),
+          .frequency_hz = k->frequency_hz, .frequency_stop_hz = k->frequency_stop_hz,
+          .actual_frequency_hz = info.ch[c].actual_frequency_hz, .dwell_ms = k->dwell_ms, .sweep_ms = k->sweep_ms};
+    }
   }
+  daq_acq_health_t h;
+  daq_acq_health(&h);
+  out->acq = (daq_bench_acq_t){
+      .ready = h.ready, .tried = h.tried, .mcp_state = h.mcp_state, .mcp_dma_busy = h.mcp_dma_busy,
+      .mcp_recovery_needed = h.mcp_recovery_needed, .board_init_status = h.board_init_status,
+      .mcp_init_status = h.mcp_init_status, .en12v_readback = h.en12v_readback,
+      .mcp_last_status = h.mcp_last_status, .sample_status = h.sample_status,
+      .init_attempts = h.init_attempts, .init_failures = h.init_failures, .sample_ok = h.sample_ok,
+      .sample_fail = h.sample_fail, .retry_in_ms = h.retry_in_ms, .mcp_sample_age_ms = h.mcp_sample_age_ms,
+      .analog_sample_age_ms = h.analog_sample_age_ms, .mcp_frames = h.mcp_frames,
+      .mcp_scans_timed_out = h.mcp_scans_timed_out, .mcp_status_faults = h.mcp_status_faults,
+      .mcp_recoveries = h.mcp_recoveries, .mcp_recovery_failures = h.mcp_recovery_failures,
+      .mcp_dma_timeouts = h.mcp_dma_timeouts};
 }
 
 static void op_sample(void *user, daq_bench_sample_t *out)
@@ -161,20 +184,27 @@ static void op_sample(void *user, daq_bench_sample_t *out)
   read_data(&data);
   daq_dac_bench_info_t info;
   daq_dac_bench_info(&info);
+  daq_acq_health_t h;
+  daq_acq_health(&h);
   const uint32_t now = HAL_GetTick();
   out->uptime_ms = now;
-  out->mcp_temp_c = data.mcp_temp_c;
+  out->mcp_temp_c = (h.ready & DAQ_BENCH_PART_MCP) ? data.mcp_temp_c : NAN;
   out->vdda_v = daq_adc1_vref_v();
+  out->acq_ready = h.ready;
   for (unsigned i = 0U; i < DAQ_BENCH_MCP_CHANNELS; ++i) {
     out->mcp[i] = data.mcp[i];
     out->mcp[i].channel = i < 8U ? (uint8_t)i : 9U;
     const uint32_t age = now - data.mcp_ms[i];
     out->mcp[i].age_ms = (data.mcp[i].flags & DAQ_BENCH_MCP_VALID) && age < 65535U ? (uint16_t)age : 65535U;
+    out->mcp[i].reason = daq_bench_mcp_reason(h.ready, h.tried, h.mcp_recovery_needed, out->mcp[i].flags,
+                                              out->mcp[i].age_ms);
   }
   memcpy(out->analog, data.analog, sizeof(out->analog));
   for (unsigned c = 0U; c < 2U; ++c) {
     out->dac_output_v[c] = info.ch[c].output_v;
     out->dac_readback_v[c] = info.ch[c].readback_v;
+    out->dac_setpoint_v[c] = info.ch[c].active ? daq_dac_pin_to_connector(info.ch[c].setpoint_v) : NAN;
+    if (info.ch[c].active) out->dac_active |= (uint8_t)(1U << c);
   }
 }
 
@@ -182,6 +212,14 @@ static void op_set_dac(void *user, const daq_bench_set_dac_t *r)
 {
   (void)user;
   daq_dac_submit_bench(r->channel, r->enable, r->volts, r->lease_ms, r->request_id);
+}
+
+static void op_set_wave(void *user, const daq_bench_set_wave_t *w)
+{
+  (void)user;
+  daq_dac_command_t command;
+  daq_bench_wave_command(w, &command);
+  daq_dac_submit_bench_command(&command);
 }
 
 static bool op_dac_done(void *user, uint8_t channel, uint32_t request_id, uint8_t *result,
@@ -237,7 +275,7 @@ static void bench_thread_entry(ULONG argument)
 {
   (void)argument;
   static const daq_bench_ops_t ops = {op_limits, op_status, op_sample, op_set_dac, op_dac_done,
-                                      op_session_end, NULL};
+                                      op_session_end, NULL, op_set_wave};
   daq_bench_server_init(&g_server, &ops);
   uint32_t window_ms = HAL_GetTick(), window_errors = g_daq_bench_rx_errors, paused_until = 0U;
   uint8_t paused = 0U;
@@ -281,6 +319,9 @@ static void bench_thread_entry(ULONG argument)
 UINT daq_bench_link_create(void)
 {
   if (huart1.Instance != USART1) return TX_SUCCESS; /* Not configured: stay off. */
+  /* No STM32 reading yet: NaN, not a plausible 0 V. */
+  for (unsigned i = 0U; i < DAQ_BENCH_ANALOG_VALUES; ++i) g_data.analog[i] = NAN;
+  g_data.mcp_temp_c = NAN;
   /* CubeMX leaves PA10 floating. Pull it up (the UART idle level) so an
    * unplugged ST-Link and ribbon read as a quiet line, not noise. */
   GPIO_InitTypeDef rx = {.Pin = GPIO_PIN_10, .Mode = GPIO_MODE_AF_PP, .Pull = GPIO_PULLUP,

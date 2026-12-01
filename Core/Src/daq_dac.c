@@ -299,17 +299,22 @@ void daq_dac_emergency_off(uint8_t reason)
   ++g_daq_dac_emergency_offs;
 }
 
+void daq_dac_submit_bench_command(const daq_dac_command_t *command)
+{
+  if (command == NULL || command->channel >= DAQ_DAC_CHANNELS) return;
+  ++g_daq_dac_bench_commands;
+  const uint32_t mask = dac_lock();
+  g_bench_pending[command->channel] = *command; /* Latest request per channel wins. */
+  g_bench_mask |= (uint8_t)(1U << command->channel);
+  dac_unlock(mask);
+}
+
 void daq_dac_submit_bench(uint8_t channel, uint8_t enable, float connector_v, uint16_t lease_ms,
                           uint32_t sequence)
 {
-  if (channel >= DAQ_DAC_CHANNELS) return;
   const daq_dac_command_t command = {.channel = channel, .enable = enable ? 1U : 0U,
       .waveform = DAQ_DAC_WAVE_DC, .offset_v = daq_dac_connector_to_pin(connector_v), .lease_ms = lease_ms, .sequence = sequence};
-  ++g_daq_dac_bench_commands;
-  const uint32_t mask = dac_lock();
-  g_bench_pending[channel] = command; /* Latest request per channel wins. */
-  g_bench_mask |= (uint8_t)(1U << channel);
-  dac_unlock(mask);
+  daq_dac_submit_bench_command(&command);
 }
 
 void daq_dac_bench_info(daq_dac_bench_info_t *info)
@@ -331,6 +336,8 @@ void daq_dac_bench_info(daq_dac_bench_info_t *info)
     info->ch[c].readback_v = g_readback_v[c];
     info->ch[c].bench_sequence = g_bench_done_sequence[c];
     info->ch[c].bench_result = g_bench_done_result[c];
+    info->ch[c].actual_frequency_hz = ch->actual_frequency_hz;
+    info->ch[c].config = ch->config;
     info->ch[c].code = (g_hw_active & (1U << c)) && g_play_len[c] == 1U ? g_table[c][0] : 0U;
   }
   dac_unlock(mask);

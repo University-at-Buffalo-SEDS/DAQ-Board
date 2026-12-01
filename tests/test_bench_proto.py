@@ -33,7 +33,13 @@ static void limits(void *u,daq_bench_limits_t *l){(void)u;*l=(daq_bench_limits_t
   .dac_pin_min_v=(float)DAQ_DAC_MIN_V,.dac_pin_max_v=(float)DAQ_DAC_MAX_V,.dac_code_lo=DAQ_DAC_CODE_LO,.dac_code_hi=DAQ_DAC_CODE_HI,
   .lease_min_ms=1000,.lease_max_ms=10000,.lease_default_ms=3000,.dac_control=(uint8_t)dac_control};}
 static void status(void *u,daq_bench_status_t *s){(void)u;s->uptime_ms=42;s->network_up=0;s->vdda_v=3.3f;
-  s->guard_lo=DAQ_DAC_CODE_LO;s->guard_hi=DAQ_DAC_CODE_HI;s->dac[0].setpoint_v=level[0];s->dac[1].setpoint_v=level[1];}
+  s->guard_lo=DAQ_DAC_CODE_LO;s->guard_hi=DAQ_DAC_CODE_HI;s->dac[0].setpoint_v=level[0];s->dac[1].setpoint_v=level[1];
+  /* MCP3564R down (no answer), analog path up, retry pending. */
+  s->acq=(daq_bench_acq_t){.ready=DAQ_BENCH_PART_ADC,.tried=3,.mcp_state=0,.board_init_status=4,.mcp_init_status=3,
+    .en12v_readback=1,.mcp_last_status=0xFF,.sample_status=0,.init_attempts=4,.init_failures=4,.sample_ok=900,
+    .sample_fail=0,.retry_in_ms=750,.mcp_sample_age_ms=UINT32_MAX,.analog_sample_age_ms=20,.mcp_dma_timeouts=2};
+  s->wave[1]=(daq_bench_wave_t){.waveform=DAQ_DAC_WAVE_SQUARE,.duty_q16=16384,.lease_ms=3000,.amplitude_v=0.5f,
+    .offset_v=1.0f,.frequency_hz=50.0f,.actual_frequency_hz=50.0f,.clamp_flags=DAQ_DAC_CLAMP_DUTY};}
 static void sample(void *u,daq_bench_sample_t *s){(void)u;s->uptime_ms=7;s->mcp_temp_c=25.5f;s->vdda_v=3.3f;
   for(unsigned i=0;i<DAQ_BENCH_MCP_CHANNELS;i++){s->mcp[i].channel=i<8?(uint8_t)i:9;s->mcp[i].flags=1;s->mcp[i].unit=i<2?1:0;
     s->mcp[i].age_ms=(uint16_t)(10+i);s->mcp[i].code=-1000*(int32_t)i;s->mcp[i].pin_v=0.1f*i;s->mcp[i].value=0.2f*i;s->mcp[i].calibrated=1.5f*i;}
@@ -49,7 +55,14 @@ static bool dac_done(void *u,uint8_t ch,uint32_t id,uint8_t *res,float *applied,
   assert(id==done_id); *res=done_result; *applied=last.enable?daq_dac_pin_to_connector(daq_dac_code_to_volts(c)):NAN;
   *code=last.enable?c:0; return true;}
 static void session_end(void *u){(void)u;++ends;level[0]=level[1]=NAN;}
-static const daq_bench_ops_t OPS={limits,status,sample,set_dac,dac_done,session_end,NULL};
+static daq_bench_set_wave_t last_wave; static int waves=0;
+static void set_wave(void *u,const daq_bench_set_wave_t *w){(void)u;last_wave=*w;++waves;
+  last=(daq_bench_set_dac_t){.channel=w->channel,.enable=w->enable,.volts=w->offset_v,.request_id=w->request_id};pending=delay;}
+static const daq_bench_ops_t OPS={limits,status,sample,set_dac,dac_done,session_end,NULL,set_wave};
+static void wave_req(uint8_t ch,uint8_t en,uint8_t wf,float amp,float off,float hz,uint32_t id,uint8_t *p){
+  memset(p,0,DAQ_BENCH_SET_WAVE_BYTES);p[0]=ch;p[1]=en;p[2]=wf;p[3]=0;p[4]=0xB8;p[5]=0x0B; /* lease 3000 */
+  memcpy(p+12,&amp,4);memcpy(p+16,&off,4);memcpy(p+20,&hz,4);
+  p[36]=(uint8_t)id;p[37]=(uint8_t)(id>>8);p[38]=(uint8_t)(id>>16);p[39]=(uint8_t)(id>>24);}
 static daq_bench_server_t srv; static uint8_t out[DAQ_BENCH_FRAME_MAX];
 '''
 
@@ -71,7 +84,16 @@ int main(void){
   if(n!=11||memcmp(f,hello,11)){for(size_t i=0;i<n;i++)printf("%02X ",f[i]);puts("");return 1;}
   assert(daq_bench_crc32((const uint8_t*)"123456789",9)==0xCBF43926u);
   assert(!daq_bench_frame(1,0,f,DAQ_BENCH_PAYLOAD_MAX+1,f,sizeof f)&&!daq_bench_frame(1,0,NULL,0,f,10));
-  assert(DAQ_BENCH_SAMPLE_BYTES==301&&DAQ_BENCH_STATUS_BYTES==80&&DAQ_BENCH_FRAME_MAX==331);
+  assert(DAQ_BENCH_SAMPLE_BASE_BYTES==301&&DAQ_BENCH_STATUS_BASE_BYTES==80&&DAQ_BENCH_INFO_BASE_BYTES==44);
+  assert(DAQ_BENCH_SAMPLE_BYTES==313&&DAQ_BENCH_STATUS_BYTES==224&&DAQ_BENCH_INFO_BYTES==88&&DAQ_BENCH_FRAME_MAX==331);
+  assert(DAQ_BENCH_SAMPLE_BYTES<=DAQ_BENCH_PAYLOAD_MAX&&DAQ_BENCH_STATUS_BYTES<=DAQ_BENCH_PAYLOAD_MAX);
+  /* Invalid-entry reasons. */
+  assert(daq_bench_mcp_reason(0,0,0,0,65535)==DAQ_BENCH_REASON_NOT_STARTED);
+  assert(daq_bench_mcp_reason(DAQ_BENCH_PART_ADC,3,0,1,10)==DAQ_BENCH_REASON_MCP_FAULT);
+  assert(daq_bench_mcp_reason(3,3,1,1,10)==DAQ_BENCH_REASON_MCP_RECOVERING);
+  assert(daq_bench_mcp_reason(3,3,0,0,65535)==DAQ_BENCH_REASON_NO_SAMPLE);
+  assert(daq_bench_mcp_reason(3,3,0,1,65535)==DAQ_BENCH_REASON_STALE);
+  assert(daq_bench_mcp_reason(DAQ_BENCH_PART_MCP,2,0,1,10)==DAQ_BENCH_REASON_NONE);
 
   /* Decoder: garbage, a false sync, a corrupted frame and a split frame. */
   {daq_bench_decoder_t d;daq_bench_decoder_init(&d);daq_bench_frame_t fr;uint8_t s[200];size_t k=0;
@@ -96,11 +118,16 @@ int main(void){
   /* The noise may leave a plausible partial header: it is discarded once the
    * line has been quiet for DAQ_BENCH_STALE_MS, and the request behind it survives. */
   req(DAQ_BENCH_HELLO,1,NULL,0,10); n=poll(10); if(!n){n=poll(10+DAQ_BENCH_STALE_MS);} daq_bench_frame_t r=parse(n);
-  assert(r.type==DAQ_BENCH_INFO&&r.seq==1&&r.len==DAQ_BENCH_INFO_BYTES&&DAQ_BENCH_INFO_BYTES==44&&r.payload[0]==2&&r.payload[1]==1&&r.payload[3]==9);
+  assert(r.type==DAQ_BENCH_INFO&&r.seq==1&&r.len==DAQ_BENCH_INFO_BYTES&&r.payload[0]==2&&r.payload[1]==1&&r.payload[3]==9);
   /* Connector window, gain 2, derived pin window and codes. */
   assert(rdf(r.payload+4)==0.10f&&rdf(r.payload+8)==2.00f&&rd16(r.payload+16)==63&&rd16(r.payload+18)==1240);
   assert(rdf(r.payload+32)==2.0f&&rdf(r.payload+36)==0.05f&&rdf(r.payload+40)==1.0f);
   assert(rd16(r.payload+26)==20&&r.payload[28]==1&&r.payload[29]==17&&rd16(r.payload+30)==320&&poll(10)==0);
+  /* Minor 1: SET_WAVE's waveforms (dc..noise, never arbitrary) and limits, from the engine. */
+  {const uint8_t *x=r.payload+44; assert(x[0]==DAQ_BENCH_MINOR&&x[1]==3&&rd16(x+2)==0xFF);
+   assert(rdf(x+4)==0.01f&&rdf(x+8)==10000.0f&&rdf(x+12)==1.0f&&rdf(x+16)==200000.0f);
+   assert(rd16(x+20)==2&&rd16(x+22)==256&&rd32(x+24)==10&&rd32(x+28)==20000&&rd32(x+32)==100&&rd32(x+36)==600000);
+   assert(rd16(x+40)==656&&rd16(x+42)==64880);}
   /* Version mismatch (a version-1 host, whose levels were pin volts): ERROR 1
    * carrying the board's version, in version-2 framing. */
   {uint8_t v1[16];size_t m=daq_bench_frame(DAQ_BENCH_HELLO,2,NULL,0,v1,sizeof v1);v1[2]=1;
@@ -109,13 +136,18 @@ int main(void){
   /* Unknown type, bad lengths, bad stream rate. */
   req(0x33,3,NULL,0,30); r=parse(poll(30)); assert(r.type==0xFF&&r.payload[0]==DAQ_BENCH_ERR_UNKNOWN_TYPE&&r.payload[1]==0x33);
   {uint8_t p[2]={0,0};req(DAQ_BENCH_SET_DAC,4,p,2,30);r=parse(poll(30));assert(r.payload[0]==DAQ_BENCH_ERR_BAD_LENGTH);
-   uint8_t big[20]={0};req(DAQ_BENCH_READ,4,big,20,30);r=parse(poll(30));assert(r.payload[0]==DAQ_BENCH_ERR_BAD_LENGTH);
+   uint8_t big[41]={0};req(DAQ_BENCH_READ,4,big,41,30);r=parse(poll(30));assert(r.payload[0]==DAQ_BENCH_ERR_BAD_LENGTH);
    uint8_t rate[2]={21,0};req(DAQ_BENCH_STREAM,5,rate,2,30);r=parse(poll(30));assert(r.payload[0]==DAQ_BENCH_ERR_BAD_VALUE);}
   /* STATUS and SAMPLE layouts. */
   req(DAQ_BENCH_GET_STATUS,6,NULL,0,40); r=parse(poll(40));
-  assert(r.type==DAQ_BENCH_STATUS&&r.len==80&&rd32(r.payload)==42&&rdf(r.payload+8)==3.3f&&rd16(r.payload+12)==63&&rd32(r.payload+20)>=5);
+  assert(r.type==DAQ_BENCH_STATUS&&r.len==224&&rd32(r.payload)==42&&rdf(r.payload+8)==3.3f&&rd16(r.payload+12)==63&&rd32(r.payload+20)>=5);
+  {const uint8_t *x=r.payload+80; assert(x[0]==1&&x[1]==1&&x[2]==3&&x[3]==0&&x[4]==4&&x[5]==3&&x[6]==1&&x[7]==0&&rd16(x+8)==0xFF);
+   assert(rd32(x+12)==4&&rd32(x+20)==900&&rd32(x+28)==750&&rd32(x+32)==UINT32_MAX&&rd32(x+36)==20&&rd32(x+60)==2);
+   const uint8_t *w=r.payload+144+40; assert(w[0]==DAQ_DAC_WAVE_SQUARE&&w[2]==DAQ_DAC_CLAMP_DUTY&&rd16(w+8)==16384&&rdf(w+12)==0.5f&&rdf(w+16)==1.0f&&rdf(w+20)==50.0f);
+   assert(r.payload[144]==0&&rdf(r.payload+144+16)==0.0f);}
   req(DAQ_BENCH_READ,7,NULL,0,40); r=parse(poll(40));
-  assert(r.type==DAQ_BENCH_SAMPLE&&r.len==301&&rd32(r.payload+4)==1&&rdf(r.payload+8)==25.5f&&r.payload[16]==9);
+  assert(r.type==DAQ_BENCH_SAMPLE&&r.len==313&&rd32(r.payload+4)==1&&rdf(r.payload+8)==25.5f&&r.payload[16]==9);
+  assert(r.payload[301]==DAQ_BENCH_MINOR&&r.payload[17+3]==0);
   {const uint8_t *e=r.payload+17+22*8; assert(e[0]==9&&e[1]==1&&e[2]==0&&rd16(e+4)==18&&(int32_t)rd32(e+6)==-8000&&rdf(e+18)==12.0f);
    assert(r.payload[215]==17&&rdf(r.payload+216+4*16)==4.0f&&r.payload[284]==2&&isnan(rdf(r.payload+285+8)));}
   /* SET_DAC: connector limits enforced before anything is queued. */
@@ -136,6 +168,34 @@ int main(void){
   r=parse(poll(600));assert(r.payload[1]==DAQ_BENCH_DAC_TIMEOUT);pending=-1;delay=1;
   /* Build without DAC control. */
   dac_control=0;set(0,1,1.0f,303,p);req(DAQ_BENCH_SET_DAC,13,p,12,700);r=parse(poll(700));assert(r.payload[1]==DAQ_BENCH_DAC_UNAVAILABLE);dac_control=1;
+  /* SET_WAVE: the station's whole-waveform range check, before anything is queued. */
+  {uint8_t w[DAQ_BENCH_SET_WAVE_BYTES];
+   wave_req(0,1,DAQ_DAC_WAVE_SINE,0.95f,1.1f,10.0f,400,w);req(DAQ_BENCH_SET_WAVE,20,w,sizeof w,800);r=parse(poll(800));
+   assert(r.type==DAQ_BENCH_DAC_RESULT&&r.seq==20&&r.payload[1]==DAQ_DAC_RESULT_OUT_OF_RANGE&&rd32(r.payload+12)==400&&waves==0);
+   wave_req(0,1,DAQ_DAC_WAVE_SINE,-0.1f,1.0f,10.0f,401,w);req(DAQ_BENCH_SET_WAVE,21,w,sizeof w,800);r=parse(poll(800));
+   assert(r.payload[1]==DAQ_DAC_RESULT_OUT_OF_RANGE&&waves==0);
+   wave_req(0,1,DAQ_DAC_WAVE_ARBITRARY,0.1f,1.0f,10.0f,402,w);req(DAQ_BENCH_SET_WAVE,22,w,sizeof w,800);r=parse(poll(800));
+   assert(r.type==0xFF&&r.payload[0]==DAQ_BENCH_ERR_BAD_VALUE&&r.payload[1]==DAQ_BENCH_SET_WAVE);
+   wave_req(0,1,DAQ_DAC_WAVE_SINE,0.1f,1.0f,NAN,403,w);req(DAQ_BENCH_SET_WAVE,23,w,sizeof w,800);r=parse(poll(800));
+   assert(r.type==0xFF&&r.payload[0]==DAQ_BENCH_ERR_BAD_VALUE);
+   wave_req(0,1,DAQ_DAC_WAVE_SAWTOOTH,0.1f,1.0f,1.0f,404,w);w[3]=0x80;req(DAQ_BENCH_SET_WAVE,24,w,sizeof w,800);r=parse(poll(800));
+   assert(r.type==0xFF&&r.payload[0]==DAQ_BENCH_ERR_BAD_VALUE);
+   req(DAQ_BENCH_SET_WAVE,25,w,20,800);r=parse(poll(800));assert(r.payload[0]==DAQ_BENCH_ERR_BAD_LENGTH);
+   /* 0.15..1.95 V square at 50 Hz: accepted, queued with the station's parameters. */
+   wave_req(1,1,DAQ_DAC_WAVE_SQUARE,0.9f,1.05f,50.0f,405,w);w[10]=0x00;w[11]=0x40; /* duty 25 % */
+   req(DAQ_BENCH_SET_WAVE,26,w,sizeof w,810);assert(poll(810)==0&&waves==1&&last_wave.channel==1&&last_wave.duty_q16==16384&&last_wave.lease_ms==3000);
+   daq_dac_command_t k;daq_bench_wave_command(&last_wave,&k);
+   assert(k.offset_v==0.525f&&k.amplitude_v==0.45f&&k.waveform==DAQ_DAC_WAVE_SQUARE&&k.sequence==405&&k.frequency_hz==50.0f);
+   req(DAQ_BENCH_SET_WAVE,27,w,sizeof w,811);r=parse(poll(811));assert(r.type==0xFF&&r.payload[0]==DAQ_BENCH_ERR_BUSY);
+   r=parse(poll(812));assert(r.type==DAQ_BENCH_DAC_RESULT&&r.seq==26&&r.payload[0]==1&&r.payload[1]==0&&rd32(r.payload+12)==405);
+   /* Off needs no levels; a DC "wave" is a DC level. */
+   wave_req(1,0,0,NAN,NAN,NAN,406,w);req(DAQ_BENCH_SET_WAVE,28,w,sizeof w,820);assert(poll(820)==0&&waves==2&&!last_wave.enable);
+   assert(poll(821)==0);parse(poll(822));
+   wave_req(0,1,DAQ_DAC_WAVE_DC,5.0f,1.0f,0.0f,407,w);daq_bench_set_wave_t d;assert(daq_bench_decode_set_wave(w,sizeof w,&d)==0);
+   daq_bench_wave_command(&d,&k);assert(k.amplitude_v==0.0f&&k.offset_v==0.5f&&daq_dac_check_range(&k)==DAQ_DAC_RESULT_OK);
+   /* Without DAC control (or a glue without set_wave): unavailable. */
+   dac_control=0;wave_req(0,1,DAQ_DAC_WAVE_SINE,0.1f,1.0f,10.0f,408,w);req(DAQ_BENCH_SET_WAVE,29,w,sizeof w,830);
+   r=parse(poll(830));assert(r.payload[1]==DAQ_BENCH_DAC_UNAVAILABLE);dac_control=1;}
   /* STREAM 10 Hz: ack, then one SAMPLE per 100 ms carrying the STREAM's sequence, never a backlog. */
   {uint8_t rate[2]={10,0};req(DAQ_BENCH_STREAM,14,rate,2,1000);r=parse(poll(1000));assert(r.type==DAQ_BENCH_STREAM_ACK&&rd16(r.payload)==10);
    r=parse(poll(1000));assert(r.type==DAQ_BENCH_SAMPLE&&r.seq==14);assert(poll(1050)==0);r=parse(poll(1100));assert(r.type==DAQ_BENCH_SAMPLE);
@@ -242,6 +302,10 @@ class HostInteropTests(unittest.TestCase):
             (5, None),
             (6, p.encode_frame(p.HELLO, 6, version=1)),
             (7, p.encode_frame(p.STREAM, 7, p.build_stream(20))),
+            (8, p.encode_frame(p.SET_WAVE, 8, p.build_set_wave(p.SetWave(
+                channel=0, enable=True, waveform=p.WAVE_SINE, amplitude_v=0.5, offset_v=1.0,
+                frequency_hz=10.0, lease_ms=3000, request_id=12)))),
+            (9, None),
         ]
         r = self.exchange(steps)
         info = p.parse_info(r[0][0].payload)
@@ -256,7 +320,12 @@ class HostInteropTests(unittest.TestCase):
         self.assertEqual(limits['dac_code_hi'], 1240)
         self.assertTrue(limits['dac_control'])
         self.assertEqual(r[1][0].type, p.STATUS)
-        p.parse_status(r[1][0].payload)
+        st = p.parse_status(r[1][0].payload)
+        self.assertEqual((info.minor, info.waveforms[-1], info.steps), (1, 'noise', (2, 256)))
+        self.assertEqual((st.acq.ready, st.acq.mcp_init_status, st.acq.mcp_last_status), (1, 3, 0xFF))
+        self.assertIsNone(st.acq.mcp_sample_age_ms)
+        self.assertEqual((st.wave[1].waveform_name, st.wave[1].duty_q16, st.wave[1].offset_v), ('square', 16384, 1.0))
+        self.assertIn('MCP3564R not running: MCP3564R did not answer', p.acquisition_problems(st.acq)[0][0])
         self.assertEqual(r[2][0].type, p.SAMPLE)
         p.parse_sample(r[2][0].payload)
         refused = p.parse_dac_result(r[3][0].payload)
@@ -272,6 +341,8 @@ class HostInteropTests(unittest.TestCase):
         self.assertEqual(r[7][0].type, p.STREAM_ACK)
         self.assertEqual(r[7][1].type, p.SAMPLE)
         self.assertEqual(r[7][1].seq, 7)
+        wave = p.parse_dac_result(r[9][-1].payload)
+        self.assertEqual((r[9][-1].type, r[9][-1].seq, wave.result, wave.request_id), (p.DAC_RESULT, 8, 0, 12))
 
     def test_firmware_ignores_noise_until_a_valid_request(self):
         p = self.proto

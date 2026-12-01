@@ -445,6 +445,77 @@ def run_memory_profile(
         run_live(command, "allocator stress and firmware memory profile")
 
 
+# An MCP3564R that never answers (MISO high from the first byte): the
+# acquisition must report it (init status 3), keep retrying with backoff and
+# keep the STM32 analog path running.
+MCP_ABSENT_DROPPED_BOUNDS = (
+    "loadcell_network_rows", "kg50_network_rows", "loadcell_nonzero_samples",
+    "loadcell_raw_samples", "sd_raw_records_written",
+    "daq_acq_ready_mask", "daq_init_attempts", "daq_init_status", "mcp3564r_init_status",
+    "mcp3564r_last_status",
+)
+
+
+def configure_mcp_absent(layout: dict) -> dict:
+    adc = [p for p in layout["peripherals"] if p.get("model") == "mcp3564r"]
+    if len(adc) != 1:
+        raise RuntimeError("The DAQ layout must model exactly one MCP3564R")
+    adc[0]["disconnect_after"] = 0
+    execution = layout["execution"]
+    execution["virtual_time_ms"] = max(3000, int(execution.get("virtual_time_ms", 0)))
+    execution["sample_count"] = max(10, int(execution.get("sample_count", 0)))
+    # Bring-up starts after the factory boot; qualify the steady state.
+    execution["memory_probe_warmup_samples"] = max(
+        6, int(execution.get("memory_probe_warmup_samples", 0)))
+    execution["trace"] = False
+    probes = []
+    for probe in execution["memory_probes"]:
+        if probe.get("name") in MCP_ABSENT_DROPPED_BOUNDS:
+            for key in ("minimum", "maximum", "minimum_interval_gain"):
+                probe.pop(key, None)
+        probes.append(probe)
+    bounds = {
+        # The analog path runs alone; the MCP3564R is reported and retried.
+        "daq_acq_ready_mask": dict(minimum=1, maximum=1),
+        "daq_init_attempts": dict(minimum=3),
+        "daq_init_status": dict(minimum=4, maximum=4),
+        "mcp3564r_init_status": dict(minimum=3, maximum=3),
+        "mcp3564r_last_status": dict(minimum=0xFF, maximum=0xFF),
+        "daq_samples": dict(minimum=3, minimum_interval_gain=1),
+        "analog_reports": dict(minimum=1),
+        "analog_power_enable_readback": dict(minimum=1, maximum=1),
+    }
+    named = {probe["name"]: probe for probe in probes}
+    missing = sorted(set(bounds) - set(named))
+    if missing:
+        raise RuntimeError(f"MCP3564R absence stage is missing probes: {missing}")
+    for name, bound in bounds.items():
+        named[name].update(bound)
+    execution["memory_probes"] = probes
+    return layout
+
+
+def run_mcp_absent_simulation(
+    ui, repo_root: Path, architecture: str, build_subdir: str | None = None
+) -> None:
+    """MCP3564R absent: retried and reported, STM32 analog acquisition continues."""
+    docker = require_docker()
+    image = resolve_simulator_image(ui, docker, repo_root, architecture)
+    layout = configure_mcp_absent(load_layout_for_build(repo_root, build_subdir))
+    with tempfile.TemporaryDirectory(prefix="seds-firmware-mcp-absent-") as directory:
+        write_container_layout(Path(directory), layout)
+        command = [
+            *docker_run_prefix(docker),
+            "-v", f"{repo_root}:/firmware:ro",
+            "-v", f"{directory}:/simulation:ro",
+            image, "run",
+            "--layout", "/simulation/board.json",
+            "--firmware-root", "/firmware",
+        ]
+        ui.say("run", " ".join(command))
+        run_live(command, "MCP3564R absence simulation")
+
+
 def scope_daq_disconnected_publication_probes(
     layout: dict, repo_root: Path, build_subdir: str | None
 ) -> None:

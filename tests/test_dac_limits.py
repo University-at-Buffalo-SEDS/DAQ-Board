@@ -142,12 +142,22 @@ int main(void){
   s.network_up=1; s.ch[0].sequence=55; s.ch[0].last_result=0;
   daq_dac_command_t k=dc(0,1,0.5f,1000);
   assert(daq_dac_ctrl_bench(&s,&k,false,0,0,a)==DAQ_DAC_RESULT_REFUSED_NETWORK&&!s.ch[0].active&&s.ch[0].sequence==55&&s.ch[0].last_result==0);
-  /* Network down: DC accepted, owned by the bench. Out of range refused, waves refused. */
+  /* Network down: DC accepted, owned by the bench. Out of range refused. */
   s.network_up=0;
   assert(daq_dac_ctrl_bench(&s,&k,false,0,0,a)==0&&a[0]==DAQ_DAC_ACTION_START&&s.ch[0].owner==DAQ_DAC_OWNER_BENCH);
   daq_dac_command_t big=dc(0,1,1.005f,1001); assert(daq_dac_ctrl_bench(&s,&big,false,0,10,a)==DAQ_DAC_RESULT_OUT_OF_RANGE&&a[0]==0&&s.ch[0].active&&s.ch[0].config.offset_v==0.5f);
-  daq_dac_command_t wave=dc(1,1,0.5f,1002); wave.waveform=DAQ_DAC_WAVE_SINE; wave.amplitude_v=0.1f;
+  /* Built-in waves: accepted with the same whole-waveform range check; an
+   * arbitrary table (station upload only) is refused. */
+  daq_dac_command_t wave=dc(1,1,0.5f,1002); wave.waveform=DAQ_DAC_WAVE_SINE; wave.amplitude_v=0.46f; wave.frequency_hz=10.0f;
+  assert(daq_dac_ctrl_bench(&s,&wave,false,0,10,a)==DAQ_DAC_RESULT_OUT_OF_RANGE&&!s.ch[1].active);
+  wave.waveform=DAQ_DAC_WAVE_ARBITRARY; wave.amplitude_v=0.1f; wave.table_len=16;
   assert(daq_dac_ctrl_bench(&s,&wave,false,0,10,a)==DAQ_DAC_RESULT_BAD_REQUEST&&!s.ch[1].active);
+  wave.waveform=DAQ_DAC_WAVE_SINE; wave.table_len=0;
+  assert(daq_dac_ctrl_bench(&s,&wave,false,0,10,a)==0&&a[1]==DAQ_DAC_ACTION_START&&s.ch[1].active&&
+         s.ch[1].owner==DAQ_DAC_OWNER_BENCH&&s.ch[1].config.waveform==DAQ_DAC_WAVE_SINE);
+  /* The identical wave refreshes the lease without a restart; off stops it. */
+  wave.sequence=1012; assert(daq_dac_ctrl_bench(&s,&wave,false,0,20,a)==0&&a[1]==0&&s.ch[1].active);
+  daq_dac_command_t wave_off=dc(1,0,0,1013); assert(daq_dac_ctrl_bench(&s,&wave_off,false,0,30,a)==0&&!s.ch[1].active);
   /* Identical request = lease refresh, no restart; lease expiry stops it. */
   k.sequence=1003; assert(daq_dac_ctrl_bench(&s,&k,false,0,1000,a)==0&&a[0]==0);
   daq_dac_ctrl_tick(&s,false,0,2999,a); assert(s.ch[0].active);

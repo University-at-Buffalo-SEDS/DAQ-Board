@@ -203,6 +203,23 @@ class FrameEngineTests(unittest.TestCase):
         _, diag = sim.run(seconds=0.1, waveform='en12v_low')
         self.assertEqual(diag, {'init_failed': 1, 'spi_transfers': 0})
 
+    def test_absent_device_is_reported_and_retried_until_it_answers(self):
+        # No device (MISO high) for 0.7 s: bring-up fails with "no valid STATUS
+        # byte" instead of starting an engine that never converts, retries with
+        # backoff (100, 200, 400 ms), then runs at 1 kHz once the device answers.
+        samples, diag = sim.run(seconds=1.5, waveform='absent_until=700')
+        self.assertEqual(diag['init_status_first'], 3)
+        self.assertEqual(diag['init_status'], 0)
+        self.assertEqual(diag['init_attempts'], 4)
+        self.assertEqual(diag['ready_ms'], 5 + 100 + 200 + 400)
+        self.assertIn(diag['last_status'], (0x13, 0x17))
+        times = [t for t, _ in fast_times(samples, 0)]
+        self.assertGreater(len(times), 700)
+        self.assertEqual(set(b - a for a, b in zip(times, times[1:])), {1000})
+        _, never = sim.run(seconds=0.5, waveform='absent_until=100000')
+        self.assertEqual((never['init_failed'], never['init_status'], never['last_status']), (1, 3, 0xFF))
+        self.assertEqual(never['init_attempts'], 3)  # at 0, 100 and 300 ms; the next is due at 700
+
     def test_gain_and_filter_per_scan(self):
         # The fast pair always converts at unity gain; only the P6 slot uses x16.
         # TEMP alone uses the MCLK/4 clock. Every START follows a full burst.

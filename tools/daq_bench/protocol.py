@@ -1,8 +1,14 @@
-"""DAQ ST-Link bench link codec, protocol version 2 (stdlib only).
+"""DAQ ST-Link bench link codec, protocol version 2.1 (stdlib only).
 
 Version 2: every DAC level (SET_DAC, DAC_RESULT, STATUS setpoint) is in P10
 CONNECTOR volts, and INFO reports the board's output gain (connector volts
 per DAC-pin volt) with the connector and derived pin windows.
+
+Minor 1 (same frame version 2; payloads grow, a 2.0 board's shorter
+payloads still parse with the new fields None/0): INFO + the waveforms and
+limits SET_WAVE accepts; STATUS + acquisition health (why a part is not
+running) and each DAC channel's applied waveform; SAMPLE + a reason for every
+invalid MCP3564R entry and the commanded DAC levels; SET_WAVE (0x06).
 
 docs/stlink-bench.md is the normative text; Core/Src/daq_bench_proto.c is the
 firmware side. Everything here is pure: no I/O, no clocks.
@@ -16,6 +22,7 @@ from dataclasses import dataclass, field, asdict
 from typing import Any
 
 VERSION = 2
+MINOR = 1
 SYNC = b"\xA5\x5A"
 HEADER_BYTES = 7
 CRC_BYTES = 4
@@ -28,6 +35,7 @@ GET_STATUS = 0x02
 READ = 0x03
 STREAM = 0x04
 SET_DAC = 0x05
+SET_WAVE = 0x06  # Minor 1; answered with DAC_RESULT.
 REPLY = 0x80
 INFO = 0x81
 STATUS = 0x82
@@ -38,6 +46,7 @@ ERROR = 0xFF
 
 TYPE_NAMES = {
     HELLO: "HELLO", GET_STATUS: "GET_STATUS", READ: "READ", STREAM: "STREAM", SET_DAC: "SET_DAC",
+    SET_WAVE: "SET_WAVE",
     INFO: "INFO", STATUS: "STATUS", SAMPLE: "SAMPLE", STREAM_ACK: "STREAM_ACK",
     DAC_RESULT: "DAC_RESULT", ERROR: "ERROR",
 }
@@ -109,10 +118,18 @@ ANALOG_NAMES = (
 )
 ANALOG_UNITS = ("V",) * 10 + ("A", "A") + ("V", "V", "V", "A", "V")
 
-INFO_BYTES = 44
-STATUS_BYTES = 32 + 2 * 24
-SAMPLE_BYTES = 16 + 1 + MCP_CHANNELS * 22 + 1 + 4 * ANALOG_VALUES + 1 + 16
+# Version 2.0 payload lengths, then the minor-1 lengths (a later minor may
+# append more: parsers accept the 2.0 length or anything from the 2.1 one).
+INFO_BASE_BYTES = 44
+STATUS_BASE_BYTES = 32 + 2 * 24
+SAMPLE_BASE_BYTES = 16 + 1 + MCP_CHANNELS * 22 + 1 + 4 * ANALOG_VALUES + 1 + 16
+INFO_BYTES = INFO_BASE_BYTES + 44
+STATUS_ACQ_BYTES = 64
+STATUS_WAVE_BYTES = 40
+STATUS_BYTES = STATUS_BASE_BYTES + STATUS_ACQ_BYTES + 2 * STATUS_WAVE_BYTES
+SAMPLE_BYTES = SAMPLE_BASE_BYTES + 12
 SET_DAC_BYTES = 12
+SET_WAVE_BYTES = 40
 DAC_RESULT_BYTES = 20
 STREAM_BYTES = 2
 ERROR_BYTES = 3
@@ -222,6 +239,14 @@ def _need(payload: bytes, size: int, what: str) -> bytes:
     return payload
 
 
+def _need_ext(payload: bytes, base: int, full: int, what: str) -> bytes:
+    """A 2.0 payload (`base` bytes) or a minor-1 or later one (>= `full`)."""
+    payload = bytes(payload)
+    if len(payload) != base and len(payload) < full:
+        raise ProtocolError(f"{what} payload is {len(payload)} bytes, expected {base} or at least {full}")
+    return payload
+
+
 def _finite_or_none(v: float) -> float | None:
     return v if math.isfinite(v) else None
 
@@ -268,6 +293,130 @@ def parse_set_dac(payload: bytes) -> SetDac:
     return SetDac(channel, bool(enable), lease, volts, rid)
 
 
+# ---- SET_WAVE (minor 1) -----------------------------------------------------------
+
+# daq_dac_waveform_t; ARBITRARY (8) needs a station table upload and is never
+# accepted over the bench.
+WAVEFORMS = ("dc", "square", "sine", "triangle", "staircase", "sawtooth", "chirp", "noise", "arbitrary")
+WAVE_DC, WAVE_SQUARE, WAVE_SINE, WAVE_TRIANGLE, WAVE_STAIRCASE, WAVE_SAWTOOTH, WAVE_CHIRP, WAVE_NOISE = range(8)
+FLAG_RAMP_DOWN = 0x01  # Sawtooth falls.
+FLAG_LOG_SWEEP = 0x02  # Chirp sweeps logarithmically.
+CLAMP_NAMES = {0x01: "offset", 0x02: "amplitude", 0x04: "frequency", 0x08: "steps", 0x10: "dwell",
+               0x20: "lease", 0x40: "duty", 0x80: "sweep"}
+_SET_WAVE = struct.Struct("<BBBBHHHHffffIII")
+
+
+@dataclass
+class SetWave:
+    """One SET_WAVE, with the station's parameters: levels in P10 connector
+    volts (amplitude is the peak), phase and duty as x65536 fractions."""
+    channel: int
+    enable: bool
+    waveform: int
+    amplitude_v: float = 0.0
+    offset_v: float = 0.0
+    frequency_hz: float = 0.0       # Periodic/chirp start; noise: sample rate.
+    frequency_stop_hz: float = 0.0  # Chirp.
+    steps: int = 0                  # Staircase.
+    dwell_ms: int = 0               # Staircase.
+    sweep_ms: int = 0               # Chirp.
+    phase_q16: int = 0              # Periodic and chirp start phase.
+    duty_q16: int = 0               # Square.
+    flags: int = 0                  # FLAG_RAMP_DOWN (sawtooth) / FLAG_LOG_SWEEP (chirp).
+    lease_ms: int = 0               # 0 = board default.
+    request_id: int = 0
+
+
+def waveform_number(name: str | int) -> int:
+    if isinstance(name, int):
+        return name
+    try:
+        return WAVEFORMS.index(str(name).lower())
+    except ValueError:
+        raise ProtocolError(f"unknown waveform {name!r}; one of {', '.join(WAVEFORMS[:8])}") from None
+
+
+def phase_q16(degrees: float) -> int:
+    """Start phase in degrees -> turns x65536, as the station rounds it."""
+    return int(round((float(degrees) % 360.0) / 360.0 * 65536.0)) % 65536
+
+
+def duty_q16(percent: float) -> int:
+    return int(round(float(percent) / 100.0 * 65536.0))
+
+
+def build_set_wave(w: SetWave) -> bytes:
+    if w.channel not in (0, 1):
+        raise ProtocolError(f"DAC channel {w.channel} is not 0 or 1")
+    if not 0 < int(w.request_id) <= 0xFFFFFFFF:
+        raise ProtocolError("request id must be a nonzero u32")
+    if w.enable and not 0 <= w.waveform < WAVEFORMS.index("arbitrary"):
+        raise ProtocolError("SET_WAVE takes a built-in waveform (dc..noise); arbitrary tables are the station's")
+    values = (w.amplitude_v, w.offset_v, w.frequency_hz, w.frequency_stop_hz)
+    if w.enable and not all(math.isfinite(float(v)) for v in values):
+        raise ProtocolError("waveform levels and frequencies must be finite")
+    for name, v, top in (("lease_ms", w.lease_ms, 0xFFFF), ("steps", w.steps, 0xFFFF),
+                         ("phase_q16", w.phase_q16, 0xFFFF), ("duty_q16", w.duty_q16, 0xFFFF),
+                         ("dwell_ms", w.dwell_ms, 0xFFFFFFFF), ("sweep_ms", w.sweep_ms, 0xFFFFFFFF)):
+        if not 0 <= int(v) <= top:
+            raise ProtocolError(f"{name} {v} out of range")
+    return _SET_WAVE.pack(w.channel, 1 if w.enable else 0, w.waveform if w.enable else 0, w.flags,
+                          int(w.lease_ms), int(w.steps), int(w.phase_q16), int(w.duty_q16),
+                          float(w.amplitude_v), float(w.offset_v), float(w.frequency_hz),
+                          float(w.frequency_stop_hz), int(w.dwell_ms), int(w.sweep_ms), int(w.request_id))
+
+
+def parse_set_wave(payload: bytes) -> SetWave:
+    v = _SET_WAVE.unpack(_need(payload, SET_WAVE_BYTES, "SET_WAVE"))
+    return SetWave(channel=v[0], enable=bool(v[1]), waveform=v[2], flags=v[3], lease_ms=v[4], steps=v[5],
+                   phase_q16=v[6], duty_q16=v[7], amplitude_v=v[8], offset_v=v[9], frequency_hz=v[10],
+                   frequency_stop_hz=v[11], dwell_ms=v[12], sweep_ms=v[13], request_id=v[14])
+
+
+def wave_from_values(channel: int, shape: str | int, values: dict, lease_ms: int | None = None) -> SetWave:
+    """A SET_WAVE from the station's/UI's field names (bench_waveforms.py):
+    offset_v, amplitude_v (peak), frequency_hz, steps, dwell_ms, phase_deg,
+    duty_pct, ramp_down, stop_hz, sweep_s, log_sweep. Fields a shape does not
+    use are left zero, as the station sends them."""
+    w = waveform_number(shape)
+    periodic = w in (WAVE_SQUARE, WAVE_SINE, WAVE_TRIANGLE, WAVE_SAWTOOTH)
+    get = lambda key, default: values.get(key, default)  # noqa: E731
+    return SetWave(
+        channel=channel, enable=True, waveform=w,
+        amplitude_v=float(get("amplitude_v", 0.0)) if w != WAVE_DC else 0.0,
+        offset_v=float(get("offset_v", 0.0)),
+        frequency_hz=float(get("frequency_hz", 1.0)) if w not in (WAVE_DC, WAVE_STAIRCASE) else 0.0,
+        frequency_stop_hz=float(get("stop_hz", get("frequency_stop_hz", 0.0))) if w == WAVE_CHIRP else 0.0,
+        steps=int(get("steps", 8)) if w == WAVE_STAIRCASE else 0,
+        dwell_ms=int(get("dwell_ms", 1000)) if w == WAVE_STAIRCASE else 0,
+        sweep_ms=int(round(float(get("sweep_s", 10.0)) * 1000)) if w == WAVE_CHIRP else 0,
+        phase_q16=phase_q16(float(get("phase_deg", 0.0))) if periodic or w == WAVE_CHIRP else 0,
+        duty_q16=duty_q16(float(get("duty_pct", 50.0))) if w == WAVE_SQUARE else 0,
+        flags=(FLAG_RAMP_DOWN if w == WAVE_SAWTOOTH and get("ramp_down", False) else 0) |
+              (FLAG_LOG_SWEEP if w == WAVE_CHIRP and get("log_sweep", False) else 0),
+        lease_ms=int(lease_ms or 0))
+
+
+def check_wave(w: SetWave, limits: Any) -> None:
+    """Raise LimitError unless every level the wave plays (DC: the offset;
+    others: offset -/+ amplitude, amplitude >= 0) is inside the board's
+    connector window, as the board checks it (binary32 on the wire). Timing
+    values outside INFO's ranges are clamped by the board, not refused."""
+    if w.waveform == WAVE_DC:
+        check_dac_level(w.offset_v, limits)
+        return
+    a = f32(float(w.amplitude_v)) if math.isfinite(float(w.amplitude_v)) else math.inf
+    if not a >= 0:
+        raise LimitError("amplitude is a peak value and cannot be negative")
+    o = float(w.offset_v)
+    lo, hi = _limit(limits, "dac_min_v"), _limit(limits, "dac_max_v")
+    check_dac_level(o, limits)
+    wire_o = f32(o)
+    if not (wire_o - a >= lo - LIMIT_TOLERANCE_V and wire_o + a <= hi + LIMIT_TOLERANCE_V):
+        raise LimitError(f"waveform {o - a:g}..{o + a:g} V (offset {o:g} V, amplitude {a:g} V) leaves the "
+                         f"board's limit {lo:.2f}..{hi:.2f} V at the P10 connector")
+
+
 # ---- INFO -----------------------------------------------------------------------
 
 @dataclass
@@ -291,26 +440,75 @@ class Info:
     dac_gain: float           # Connector volts per DAC-pin volt.
     dac_pin_min_v: float      # dac_min_v / dac_gain.
     dac_pin_max_v: float      # dac_max_v / dac_gain.
+    # Minor 1 (None/0 from a 2.0 board): what SET_WAVE accepts. Build wave
+    # controls from these, never from constants in the host.
+    minor: int = 0
+    wave_mask: int = 0        # Bit w: waveform w (WAVEFORMS) accepted by SET_WAVE.
+    wave_flags: int = 0       # FLAG_RAMP_DOWN | FLAG_LOG_SWEEP accepted.
+    frequency_hz: tuple[float, float] | None = None    # Periodic / chirp start and stop.
+    noise_rate_hz: tuple[float, float] | None = None   # Noise sample rate.
+    steps: tuple[int, int] | None = None               # Staircase steps.
+    dwell_ms: tuple[int, int] | None = None            # Staircase dwell per step.
+    sweep_ms: tuple[int, int] | None = None            # Chirp sweep time.
+    duty_q16: tuple[int, int] | None = None            # Square duty, x65536.
+
+    @property
+    def waveforms(self) -> list[str]:
+        """Names of the waveforms SET_WAVE accepts (empty on a 2.0 board)."""
+        return [WAVEFORMS[w] for w in range(len(WAVEFORMS)) if self.wave_mask >> w & 1]
+
+    @property
+    def wave_limits(self) -> dict[str, list[float]]:
+        """Ranges for every shape, keyed by the UI/station field names
+        (bench_waveforms.py): frequency Hz, steps, dwell ms, sweep s, duty %."""
+        if self.minor < 1:
+            return {}
+        return {"frequency_hz": list(self.frequency_hz), "stop_hz": list(self.frequency_hz),
+                "steps": list(self.steps), "dwell_ms": list(self.dwell_ms),
+                "sweep_s": [self.sweep_ms[0] / 1000.0, self.sweep_ms[1] / 1000.0],
+                "duty_pct": [round(self.duty_q16[0] * 100 / 65536, 1), round(self.duty_q16[1] * 100 / 65536, 1)]}
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        d = asdict(self)
+        # For UIs: each shape SET_WAVE accepts, with its firmware id and the
+        # limits that differ from wave_limits (noise: its sample-rate range).
+        d["waveforms"] = [{"name": name, "id": WAVEFORMS.index(name),
+                           "limits": {"frequency_hz": list(self.noise_rate_hz)} if name == "noise" else {}}
+                          for name in self.waveforms]
+        d["wave_limits"] = self.wave_limits
+        return d
 
 
 _INFO = struct.Struct("<BBBBfffHHHHHHBBHfff")
+_INFO_EXT = struct.Struct("<BBHffffHHIIIIHH")
 
 
 def encode_info(info: Info) -> bytes:
-    return _INFO.pack(info.protocol_version, info.board_kind, info.dac_channels, info.mcp_channels,
-                      info.dac_min_v, info.dac_max_v, info.dac_vref_nominal_v, info.dac_code_lo,
-                      info.dac_code_hi, info.lease_min_ms, info.lease_max_ms, info.lease_default_ms,
-                      info.stream_max_hz, 1 if info.dac_control else 0, info.analog_values,
-                      info.payload_max, info.dac_gain, info.dac_pin_min_v, info.dac_pin_max_v)
+    out = _INFO.pack(info.protocol_version, info.board_kind, info.dac_channels, info.mcp_channels,
+                     info.dac_min_v, info.dac_max_v, info.dac_vref_nominal_v, info.dac_code_lo,
+                     info.dac_code_hi, info.lease_min_ms, info.lease_max_ms, info.lease_default_ms,
+                     info.stream_max_hz, 1 if info.dac_control else 0, info.analog_values,
+                     info.payload_max, info.dac_gain, info.dac_pin_min_v, info.dac_pin_max_v)
+    if info.minor < 1:
+        return out
+    z = (0, 0)
+    return out + _INFO_EXT.pack(info.minor, info.wave_flags, info.wave_mask,
+                                *(info.frequency_hz or z), *(info.noise_rate_hz or z),
+                                *(info.steps or z), *(info.dwell_ms or z), *(info.sweep_ms or z),
+                                *(info.duty_q16 or z))
 
 
 def parse_info(payload: bytes) -> Info:
-    v = _INFO.unpack(_need(payload, INFO_BYTES, "INFO"))
-    return Info(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12],
+    p = _need_ext(payload, INFO_BASE_BYTES, INFO_BYTES, "INFO")
+    v = _INFO.unpack_from(p, 0)
+    info = Info(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12],
                 bool(v[13] & 1), v[14], v[15], v[16], v[17], v[18])
+    if len(p) >= INFO_BYTES:
+        x = _INFO_EXT.unpack_from(p, INFO_BASE_BYTES)
+        info.minor, info.wave_flags, info.wave_mask = x[0], x[1], x[2]
+        info.frequency_hz, info.noise_rate_hz = (x[3], x[4]), (x[5], x[6])
+        info.steps, info.dwell_ms, info.sweep_ms, info.duty_q16 = (x[7], x[8]), (x[9], x[10]), (x[11], x[12]), (x[13], x[14])
+    return info
 
 
 def default_info(dac_control: bool = True) -> Info:
@@ -344,6 +542,128 @@ class DacStatus:
         return OFF_REASONS.get(self.off_reason, f"reason {self.off_reason}")
 
 
+# Acquisition parts (AcqStatus.ready/tried, Sample.acq_ready).
+PART_ADC = 0x01  # STM32 ADC1/ADC4 analog path (SAR inputs, supply, DAC readback).
+PART_MCP = 0x02  # MCP3564R (load cells, HVAIN, P6).
+NO_VALUE_U8 = 0xFF
+NO_AGE = 0xFFFFFFFF
+
+BOARD_INIT_STATUS = {
+    0: "ok",
+    1: "STM32 ADC1 calibration failed",
+    2: "STM32 ADC4 calibration failed",
+    3: "DAC init failed",
+    4: "MCP3564R init failed",
+    NO_VALUE_U8: "not attempted yet",
+}
+MCP_INIT_STATUS = {
+    0: "ok",
+    2: "MCP3564R device setup failed (SPI transfer error/timeout in HAL)",
+    3: "MCP3564R did not answer (no valid STATUS byte: device absent, unpowered or MISO stuck)",
+    4: "+12VA_EN (PC4) read back low after being driven high",
+    NO_VALUE_U8: "not attempted yet",
+}
+MCP_INIT_HINT = {
+    2: "SPI2/GPDMA setup problem: check the build's SPI2 configuration; the board retries with backoff.",
+    3: "check that the board has its main supply (not ST-Link power alone): the MCP3564R and +12VA "
+       "need it; then the ADC_NCS/SPI2 wiring. The board retries with backoff.",
+    4: "PC4 is held low (short, or rail fault on U17 SHDN); measure +12VA. The board retries with backoff.",
+}
+SAMPLE_STATUS = {0: "ok", 1: "ADC1 read failed", 2: "ADC4 read failed", 3: "DAC readback failed",
+                 4: "MCP3564R read failed", 5: "internal error", NO_VALUE_U8: "no sample pass yet"}
+
+# SAMPLE entry byte 3 (minor 1): why an MCP3564R entry has no current value.
+REASON_NONE = 0
+REASON_NOT_STARTED = 1
+REASON_MCP_FAULT = 2
+REASON_MCP_RECOVERING = 3
+REASON_NO_SAMPLE = 4
+REASON_STALE = 5
+REASON_NAMES = {
+    REASON_NONE: "ok",
+    REASON_NOT_STARTED: "acquisition not initialised",
+    REASON_MCP_FAULT: "MCP3564R fault",
+    REASON_MCP_RECOVERING: "MCP3564R recovering",
+    REASON_NO_SAMPLE: "no sample yet",
+    REASON_STALE: "stale (older than 65.5 s)",
+}
+
+
+@dataclass
+class AcqStatus:
+    """Acquisition health (STATUS minor 1). Statuses are 0xFF before their
+    first attempt; ages are None when nothing was ever sampled."""
+    ready: int
+    tried: int
+    mcp_engine_state: int
+    mcp_dma_busy: bool
+    mcp_recovery_needed: bool
+    board_init_status: int    # BOARD_INIT_STATUS (g_daq_board_init_status)
+    mcp_init_status: int      # MCP_INIT_STATUS (g_mcp3564r_init_status)
+    en12v_readback: int       # 0/1, 0xFF none (g_mcp3564r_12v_enable_readback)
+    sample_status: int        # SAMPLE_STATUS (g_daq_board_sample_status)
+    mcp_last_status: int | None  # STATUS byte of the latest device setup (0x13/0x17 healthy)
+    init_attempts: int
+    init_failures: int
+    sample_ok: int
+    sample_fail: int
+    retry_in_ms: int          # until the next bring-up retry; 0 none pending
+    mcp_sample_age_ms: int | None
+    analog_sample_age_ms: int | None
+    mcp_frames: int
+    mcp_scans_timed_out: int  # DRDY never came: no conversions (analog supply?)
+    mcp_status_faults: int
+    mcp_recoveries: int
+    mcp_recovery_failures: int
+    mcp_dma_timeouts: int
+
+    @property
+    def adc_running(self) -> bool:
+        return bool(self.ready & PART_ADC)
+
+    @property
+    def mcp_running(self) -> bool:
+        return bool(self.ready & PART_MCP)
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        d.update(adc_running=self.adc_running, mcp_running=self.mcp_running,
+                 board_init_status_name=BOARD_INIT_STATUS.get(self.board_init_status, f"status {self.board_init_status}"),
+                 mcp_init_status_name=MCP_INIT_STATUS.get(self.mcp_init_status, f"status {self.mcp_init_status}"),
+                 problems=acquisition_problems(self))
+        return d
+
+
+@dataclass
+class WaveStatus:
+    """The applied waveform of an active DAC channel (STATUS minor 1), P10
+    connector volts; all zero while the channel is off."""
+    waveform: int
+    flags: int
+    clamp_flags: int          # Timing values the board clamped (CLAMP_NAMES).
+    steps: int
+    phase_q16: int
+    duty_q16: int
+    lease_ms: int
+    amplitude_v: float | None
+    offset_v: float | None
+    frequency_hz: float | None
+    frequency_stop_hz: float | None
+    actual_frequency_hz: float | None
+    dwell_ms: int
+    sweep_ms: int
+
+    @property
+    def waveform_name(self) -> str:
+        return WAVEFORMS[self.waveform] if self.waveform < len(WAVEFORMS) else f"waveform {self.waveform}"
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        d["waveform_name"] = self.waveform_name
+        d["clamped"] = [n for b, n in CLAMP_NAMES.items() if self.clamp_flags & b]
+        return d
+
+
 @dataclass
 class Status:
     uptime_ms: int
@@ -358,6 +678,8 @@ class Status:
     frames_ok: int
     frames_bad: int
     dac: list[DacStatus] = field(default_factory=list)
+    acq: AcqStatus | None = None          # Minor 1; None from a 2.0 board.
+    wave: list[WaveStatus] = field(default_factory=list)  # Minor 1, per DAC channel.
 
     @property
     def bench_gate_name(self) -> str:
@@ -366,6 +688,9 @@ class Status:
     def to_dict(self) -> dict:
         d = asdict(self)
         d["bench_gate_name"] = self.bench_gate_name
+        if self.acq is not None:
+            d["acq"] = self.acq.to_dict()
+        d["wave"] = [w.to_dict() for w in self.wave]
         for c, ch in zip(d["dac"], self.dac):
             c["owner_name"] = ch.owner_name
             c["off_reason_name"] = ch.off_reason_name
@@ -374,6 +699,8 @@ class Status:
 
 _STATUS_HEAD = struct.Struct("<IBBBBfHHIIII")
 _STATUS_DAC = struct.Struct("<BBBBIfffHH")
+_STATUS_ACQ = struct.Struct("<BBBBBBBBHH13I")
+_STATUS_WAVE = struct.Struct("<BBBBHHHHfffffII")
 
 
 def _f(v: float | None) -> float:
@@ -389,19 +716,81 @@ def encode_status(s: Status) -> bytes:
         out += _STATUS_DAC.pack(int(d.active), d.owner, d.off_reason, d.bench_result,
                                 d.bench_request_id, _f(d.setpoint_v), _f(d.output_v),
                                 _f(d.readback_v), d.code, 0)
+    if s.acq is None:
+        return bytes(out)
+    a = s.acq
+    engine = (a.mcp_engine_state & 0x0F) | (0x10 if a.mcp_dma_busy else 0) | (0x20 if a.mcp_recovery_needed else 0)
+    age = lambda v: NO_AGE if v is None else v  # noqa: E731
+    out += _STATUS_ACQ.pack(MINOR, a.ready, a.tried, engine, a.board_init_status, a.mcp_init_status,
+                            a.en12v_readback, a.sample_status,
+                            0xFFFF if a.mcp_last_status is None else a.mcp_last_status, 0,
+                            a.init_attempts, a.init_failures, a.sample_ok, a.sample_fail, a.retry_in_ms,
+                            age(a.mcp_sample_age_ms), age(a.analog_sample_age_ms), a.mcp_frames,
+                            a.mcp_scans_timed_out, a.mcp_status_faults, a.mcp_recoveries,
+                            a.mcp_recovery_failures, a.mcp_dma_timeouts)
+    for c in range(DAC_CHANNELS):
+        w = s.wave[c] if c < len(s.wave) else WaveStatus(0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0)
+        out += _STATUS_WAVE.pack(w.waveform, w.flags, w.clamp_flags, 0, w.steps, w.phase_q16, w.duty_q16,
+                                 w.lease_ms, _f(w.amplitude_v), _f(w.offset_v), _f(w.frequency_hz),
+                                 _f(w.frequency_stop_hz), _f(w.actual_frequency_hz), w.dwell_ms, w.sweep_ms)
     return bytes(out)
 
 
 def parse_status(payload: bytes) -> Status:
-    p = _need(payload, STATUS_BYTES, "STATUS")
+    p = _need_ext(payload, STATUS_BASE_BYTES, STATUS_BYTES, "STATUS")
     h = _STATUS_HEAD.unpack_from(p, 0)
     dacs = []
     for c in range(DAC_CHANNELS):
         d = _STATUS_DAC.unpack_from(p, 32 + 24 * c)
         dacs.append(DacStatus(bool(d[0]), d[1], d[2], d[3], d[4], _finite_or_none(d[5]),
                               _finite_or_none(d[6]), _finite_or_none(d[7]), d[8]))
-    return Status(h[0], bool(h[1]), bool(h[2]), h[3], h[4], _finite_or_none(h[5]), h[6], h[7], h[8],
-                  h[9], h[10], dacs)
+    st = Status(h[0], bool(h[1]), bool(h[2]), h[3], h[4], _finite_or_none(h[5]), h[6], h[7], h[8],
+                h[9], h[10], dacs)
+    if len(p) < STATUS_BYTES:
+        return st
+    a = _STATUS_ACQ.unpack_from(p, STATUS_BASE_BYTES)
+    age = lambda v: None if v == NO_AGE else v  # noqa: E731
+    st.acq = AcqStatus(a[1], a[2], a[3] & 0x0F, bool(a[3] & 0x10), bool(a[3] & 0x20), a[4], a[5], a[6], a[7],
+                       None if a[8] == 0xFFFF else a[8], a[10], a[11], a[12], a[13], a[14], age(a[15]),
+                       age(a[16]), a[17], a[18], a[19], a[20], a[21], a[22])
+    for c in range(DAC_CHANNELS):
+        w = _STATUS_WAVE.unpack_from(p, STATUS_BASE_BYTES + STATUS_ACQ_BYTES + STATUS_WAVE_BYTES * c)
+        st.wave.append(WaveStatus(w[0], w[1], w[2], w[4], w[5], w[6], w[7], _finite_or_none(w[8]),
+                                  _finite_or_none(w[9]), _finite_or_none(w[10]), _finite_or_none(w[11]),
+                                  _finite_or_none(w[12]), w[13], w[14]))
+    return st
+
+
+def acquisition_problems(a: AcqStatus | None) -> list[tuple[str, str]]:
+    """Plain (problem, hint) pairs for what is not running, or not converting."""
+    if a is None:
+        return []
+    out: list[tuple[str, str]] = []
+    retry = f" Next retry in {a.retry_in_ms / 1000:.1f} s (attempt {a.init_attempts})." if a.retry_in_ms else ""
+    if a.ready == 0 and a.tried == 0:
+        out.append(("acquisition not running: not initialised yet", "wait a second after reset and ask again."))
+        return out
+    if not a.adc_running:
+        name = BOARD_INIT_STATUS.get(a.board_init_status, f"status {a.board_init_status}")
+        out.append((f"STM32 analog acquisition not running: {name}",
+                    "ADC calibration needs VDDA (+3V3A); check the analog supply." + retry))
+    if not a.mcp_running and a.tried & PART_MCP:
+        name = MCP_INIT_STATUS.get(a.mcp_init_status, f"status {a.mcp_init_status}")
+        hint = MCP_INIT_HINT.get(a.mcp_init_status, "the board retries with backoff.")
+        if a.mcp_last_status is not None and a.mcp_init_status == 3:
+            hint = f"STATUS byte read 0x{a.mcp_last_status:02X} (healthy 0x13/0x17). " + hint
+        prefix = "acquisition not running" if a.ready == 0 else "MCP3564R not running"
+        out.append((f"{prefix}: {name}", hint + retry))
+    elif a.mcp_running:
+        if a.mcp_recovery_needed:
+            out.append(("MCP3564R recovering from a fault (STATUS/DMA)",
+                        f"{a.mcp_recovery_failures} failed re-initialisation(s); a persistent failure "
+                        "means the device stopped answering."))
+        elif a.mcp_sample_age_ms is None and a.mcp_scans_timed_out:
+            out.append(("MCP3564R configured but no conversions arrive (DRDY never asserted)",
+                        f"{a.mcp_scans_timed_out} scans timed out: check the analog supply (+12VA/AVDD) "
+                        "and the ADC_IRQ line."))
+    return out
 
 
 # ---- SAMPLE ---------------------------------------------------------------------
@@ -416,6 +805,13 @@ class McpEntry:
     pin_v: float | None
     value: float | None
     calibrated: float | None
+    reason: int = REASON_NONE  # Minor 1 (always 0 from a 2.0 board).
+
+    @property
+    def reason_name(self) -> str:
+        if self.reason == REASON_NONE and not self.valid:
+            return "no value (board does not report why)"
+        return REASON_NAMES.get(self.reason, f"reason {self.reason}")
 
     @property
     def valid(self) -> bool:
@@ -436,7 +832,7 @@ class McpEntry:
     def to_dict(self) -> dict:
         d = asdict(self)
         d.update(valid=self.valid, over_high=self.over_high, over_low=self.over_low,
-                 unit_name=self.unit_name)
+                 unit_name=self.unit_name, reason_name=self.reason_name)
         return d
 
 
@@ -448,8 +844,13 @@ class Sample:
     vdda_v: float | None
     mcp: list[McpEntry]
     analog: list[float | None]
-    dac_output_v: list[float | None]
-    dac_readback_v: list[float | None]
+    dac_output_v: list[float | None]      # DAC data register, pin volts.
+    dac_readback_v: list[float | None]    # ADC4 internal readback of DAC1_OUTc, pin volts.
+    # Minor 1 (2.0 board: 0 / None).
+    minor: int = 0
+    acq_ready: int = 0                    # PART_* running.
+    dac_active: int = 0                   # Bit c: DAC channel c on.
+    dac_setpoint_v: list[float | None] = field(default_factory=lambda: [None, None])  # Commanded, P10 volts.
 
     @property
     def analog_named(self) -> dict[str, float | None]:
@@ -462,6 +863,8 @@ class Sample:
             "analog": [{"name": n, "unit": u, "value": v}
                        for n, u, v in zip(ANALOG_NAMES, ANALOG_UNITS, self.analog)],
             "dac_output_v": list(self.dac_output_v), "dac_readback_v": list(self.dac_readback_v),
+            "minor": self.minor, "acq_ready": self.acq_ready, "dac_active": self.dac_active,
+            "dac_setpoint_v": list(self.dac_setpoint_v),
         }
 
 
@@ -474,31 +877,38 @@ def encode_sample(s: Sample) -> bytes:
     out = bytearray(struct.pack("<IIff", s.uptime_ms, s.counter, _f(s.mcp_temp_c), _f(s.vdda_v)))
     out.append(MCP_CHANNELS)
     for m in s.mcp:
-        out += _MCP.pack(m.channel, m.flags, m.unit, 0, AGE_UNKNOWN if m.age_ms is None else m.age_ms,
+        out += _MCP.pack(m.channel, m.flags, m.unit, m.reason, AGE_UNKNOWN if m.age_ms is None else m.age_ms,
                          m.code, _f(m.pin_v), _f(m.value), _f(m.calibrated))
     out.append(ANALOG_VALUES)
     out += struct.pack("<17f", *(_f(v) for v in s.analog))
     out.append(DAC_CHANNELS)
     for c in range(DAC_CHANNELS):
         out += struct.pack("<ff", _f(s.dac_output_v[c]), _f(s.dac_readback_v[c]))
+    if s.minor >= 1:
+        out += struct.pack("<BBBxff", s.minor, s.acq_ready, s.dac_active,
+                           _f(s.dac_setpoint_v[0]), _f(s.dac_setpoint_v[1]))
     return bytes(out)
 
 
 def parse_sample(payload: bytes) -> Sample:
-    p = _need(payload, SAMPLE_BYTES, "SAMPLE")
+    p = _need_ext(payload, SAMPLE_BASE_BYTES, SAMPLE_BYTES, "SAMPLE")
     uptime, counter, temp, vdda = struct.unpack_from("<IIff", p, 0)
     if p[16] != MCP_CHANNELS or p[215] != ANALOG_VALUES or p[284] != DAC_CHANNELS:
         raise ProtocolError(f"SAMPLE counts {p[16]}/{p[215]}/{p[284]}, expected 9/17/2")
     mcp = []
     for i in range(MCP_CHANNELS):
-        ch, flags, unit, _r, age, code, pin, value, cal = _MCP.unpack_from(p, 17 + 22 * i)
+        ch, flags, unit, reason, age, code, pin, value, cal = _MCP.unpack_from(p, 17 + 22 * i)
         mcp.append(McpEntry(ch, flags, unit, None if age == AGE_UNKNOWN else age, code,
-                            _finite_or_none(pin), _finite_or_none(value), _finite_or_none(cal)))
+                            _finite_or_none(pin), _finite_or_none(value), _finite_or_none(cal), reason))
     analog = [_finite_or_none(v) for v in struct.unpack_from("<17f", p, 216)]
     dac = struct.unpack_from("<4f", p, 285)
-    return Sample(uptime, counter, _finite_or_none(temp), _finite_or_none(vdda), mcp, analog,
-                  [_finite_or_none(dac[0]), _finite_or_none(dac[2])],
-                  [_finite_or_none(dac[1]), _finite_or_none(dac[3])])
+    s = Sample(uptime, counter, _finite_or_none(temp), _finite_or_none(vdda), mcp, analog,
+               [_finite_or_none(dac[0]), _finite_or_none(dac[2])],
+               [_finite_or_none(dac[1]), _finite_or_none(dac[3])])
+    if len(p) >= SAMPLE_BYTES:
+        s.minor, s.acq_ready, s.dac_active, sp0, sp1 = struct.unpack_from("<BBBxff", p, SAMPLE_BASE_BYTES)
+        s.dac_setpoint_v = [_finite_or_none(sp0), _finite_or_none(sp1)]
+    return s
 
 
 # ---- DAC_RESULT / ERROR -----------------------------------------------------------

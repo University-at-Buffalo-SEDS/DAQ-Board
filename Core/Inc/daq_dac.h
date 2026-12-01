@@ -6,6 +6,7 @@ extern "C" {
 #endif
 
 #include "tx_api.h"
+#include "daq_dac_control.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -41,6 +42,9 @@ void daq_dac_service(uint32_t now_ms);
  * the station's requests; the outcome appears in daq_dac_bench_info(). */
 void daq_dac_submit_bench(uint8_t channel, uint8_t enable, float connector_v, uint16_t lease_ms,
                           uint32_t sequence);
+/* The same for any built-in waveform: `command` in DAC-pin volts, as the
+ * station's, with the bench request id as its sequence. */
+void daq_dac_submit_bench_command(const daq_dac_command_t *command);
 
 typedef struct
 {
@@ -58,6 +62,8 @@ typedef struct
     float setpoint_v;         /* applied DC/offset, pin volts; NaN when off */
     float output_v;           /* data register, pin volts (NaN when off) */
     float readback_v;         /* ADC4 conversion of the output (NaN when off) */
+    float actual_frequency_hz; /* After timer quantisation (periodic/chirp/noise) */
+    daq_dac_config_t config;  /* Applied (clamped) configuration, pin volts */
   } ch[2];
 } daq_dac_bench_info_t;
 void daq_dac_bench_info(daq_dac_bench_info_t *info);

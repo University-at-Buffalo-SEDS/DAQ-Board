@@ -71,8 +71,8 @@ typedef enum {
 } daq_dac_off_reason_t;
 
 /* Who started a channel's output. The network (GroundStation) always has
- * priority; the ST-Link bench link may drive a DC level only while the
- * network is down (docs/stlink-bench.md). */
+ * priority; the ST-Link bench link may drive a built-in waveform only while
+ * the network is down (docs/stlink-bench.md). */
 typedef enum {
   DAQ_DAC_OWNER_NETWORK = 0,
   DAQ_DAC_OWNER_BENCH = 1
@@ -279,7 +279,8 @@ daq_dac_result_t daq_dac_ctrl_command(daq_dac_ctrl_t *ctrl, const daq_dac_comman
                                       const daq_dac_table_t *table, bool has_state, uint8_t state,
                                       uint32_t now_ms, uint8_t actions[DAQ_DAC_CHANNELS]);
 
-/* ST-Link bench request (DC or off only). Accepted only while
+/* ST-Link bench request (any built-in waveform, or off; never an arbitrary
+ * table). Accepted only while
  * ctrl->network_up is clear and the flight state is unknown, Startup or
  * Idle; a network-owned output is never touched. Same range check. */
 daq_dac_result_t daq_dac_ctrl_bench(daq_dac_ctrl_t *ctrl, const daq_dac_command_t *cmd,

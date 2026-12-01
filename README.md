@@ -193,14 +193,18 @@ is in connector volts.
 
 With only an ST-Link plugged in (no CAN network), `tools/daq_bench` reads every
 ADC channel (MCP3564R codes, pin volts, load-cell raw and calibrated values,
-STM32 analog inputs, VDDA), plots every channel live in a desktop window
-(`python3 tools/daq_bench/daq_bench.py ui`: it sets up its venv and finds the
-ST-Link by itself), and sets DC levels on the DAC within the same
-limit. It uses the STLINK-V3 virtual COM port on J4 (USART1, 115200 8N1); the
-firmware stays silent until the tool talks to it. The network always has
-priority: the bench may drive the DAC only after 3 s without CAN traffic, and
-any CAN traffic turns bench outputs off. See
-[stlink-bench.md](docs/stlink-bench.md) and `tools/daq_bench/README.md`.
+STM32 analog inputs, VDDA, both DAC readbacks), plots every channel live in a
+desktop window (`python3 tools/daq_bench/daq_bench.py ui`: it sets up its venv
+and finds the ST-Link by itself), and drives the DAC with a DC level or any
+built-in waveform the station can play (`set-wave`), within the same limit.
+`status` reports acquisition health: which parts run, why the others do not,
+and when the board retries them. It uses the STLINK-V3 virtual COM port on J4
+(USART1, 115200 8N1); the firmware stays silent until the tool talks to it.
+The network always has priority: the bench may drive the DAC only after 3 s
+without CAN traffic, and any CAN traffic turns bench outputs off. See
+[stlink-bench.md](docs/stlink-bench.md) (including how to read the
+acquisition diagnostics over SWD without halting the board) and
+`tools/daq_bench/README.md`.
 
 ## Regenerating with STM32CubeMX
 
@@ -510,7 +514,14 @@ PC4/+12VA_EN drives U17 TPS7A4501 SHDN directly: HIGH enables the analog rail.
 Startup already asserts HIGH once, waits 10 ms, and now reads the GPIO back
 before touching the ADC. `g_mcp3564r_12v_enable_readback` is UINT32_MAX before
 initialization, then0/1; a low readback stops initialization with status 4. This
-is logic-level readback, not a voltage measurement. The schematic net is named
+is logic-level readback, not a voltage measurement. Setup then requires the
+device to answer: the STATUS byte of its ADCDATA read must carry address 01
+(`g_mcp3564r_last_status`; 0x00/0xFF means nobody drives MISO), else
+initialization stops with status 3 instead of starting a frame engine that
+would never convert. A failed bring-up is retried by the acquisition thread
+with backoff (0.1 s doubling to 5 s) while the STM32 analog path keeps
+running, and a failing device re-initialisation after a fault is retried
+every 100 ms (`g_mcp3564r_recovery_failures`). The schematic net is named
 +12VA, but R61/R65 (9.1k/820) imply approximately 14.64 V nominal using the
 regulator's 1.21 V reference; verify actual excitation on hardware. Firmware does
 not change the regulator or cycle other rails.

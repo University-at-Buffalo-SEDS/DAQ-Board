@@ -116,8 +116,9 @@ this. The SD card keeps the full-rate raw ADC data for offline comparison.
     1 MOhm) cannot overdrive any input, and an undriven connector is safer
     than a live one. (The unreworked U19 buffer latches to a rail regardless
     of the DAC; do not loop P10 before the rework.)
-  - The ST-Link bench link may also drive DC levels, only while the network
-    is down; see [stlink-bench.md](stlink-bench.md).
+  - The ST-Link bench link may also drive DC levels and the built-in
+    waveforms (never an uploaded table), only while the network is down;
+    see [stlink-bench.md](stlink-bench.md).
 - `DAQ_DAC_STATUS` is sent at 1 Hz while off, 5 Hz while active, and promptly on
   any change. It carries the gate, active state, applied configuration, last
   result, why the output last went off, the DAC output register, and an ADC4

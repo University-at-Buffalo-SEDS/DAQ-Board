@@ -12,6 +12,13 @@ the mode selector). Accepted forms, so the UI follows whatever the firmware
 reports: a list of shape names ("sine") or firmware ids (2), or of objects
 {"name"|"id": ..., "limits": {field: [min, max]}}. An optional INFO
 `wave_limits` {field: [min, max]} applies to every shape.
+
+Protocol 2.1 firmware reports (protocol.Info.to_dict): `waveforms` as
+[{"name", "id", "limits"}] for dc..noise (noise: its sample-rate range as
+`frequency_hz`), and `wave_limits` with frequency_hz, stop_hz, steps,
+dwell_ms, sweep_s and duty_pct from the board's waveform engine. The values
+dict of a request uses the field keys below; bench_client.hold_wave turns
+it into SET_WAVE (protocol.wave_from_values). A 2.0 board reports none.
 """
 from __future__ import annotations
 

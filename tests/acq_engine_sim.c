@@ -15,9 +15,12 @@
  *   stall=N      the Nth SPI DMA never completes;
  *   spurious=N   a DRDY edge with no data every N conversions;
  *   en12v_low    the +12VA enable readback stays low;
+ *   absent_until=MS  no device answers (MISO high: every byte 0xFF) until MS;
+ *                the "thread" retries bring-up with daq_acq_init.h's backoff;
  *   trace        print "C <scan> <config1> <config2>" at each START. */
 #include "main.h"
 #include "mcp3564r.h"
+#include "daq_acq_init.h"
 uint32_t board_health_adc_overruns(void);
 #include <inttypes.h>
 #include <math.h>
@@ -43,6 +46,7 @@ static double slow = 1.0;
 static unsigned drop_every, conversions;
 static int artefact, trace, en12v_low;
 static unsigned bad_status_at, stall_at, spurious_every, reads, dmas, blocking_spi;
+static uint64_t absent_until_us;
 static uint8_t last_scan_cfg2, last_scan_cfg1, prev_scan_cfg2, prev_scan_cfg1;
 
 static unsigned osr_of(uint8_t c1)
@@ -117,6 +121,7 @@ static uint64_t dma_end;
 
 static void spi_apply(const uint8_t *tx, uint8_t *rx, uint16_t len)
 {
+  if (now_us < absent_until_us) { memset(rx, 0xFF, len); return; } /* nobody drives MISO */
   memset(rx, 0, len);
   if (tx[0] == 0x78U) { memset(reg, 0, sizeof reg); scan_reg = 0; converting = 0; return; }
   if (tx[0] == 0x68U) {
@@ -209,17 +214,35 @@ int main(int argc, char **argv)
       else if (!strncmp(opt, "badstatus=", 10)) bad_status_at = (unsigned)atoi(opt + 10);
       else if (!strncmp(opt, "stall=", 6)) stall_at = (unsigned)atoi(opt + 6);
       else if (!strncmp(opt, "spurious=", 9)) spurious_every = (unsigned)atoi(opt + 9);
+      else if (!strncmp(opt, "absent_until=", 13)) absent_until_us = (uint64_t)atoll(opt + 13) * 1000U;
     }
   }
   g_spi.hdmatx = &g_dma_tx; g_spi.hdmarx = &g_dma_rx;
   now_us = 5000;
   sync_timers();
   mcp3564r_request_kg50_input(kg50);
-  if (mcp3564r_init(&g_spi) != TX_SUCCESS) {
+  /* Bring-up as the acquisition thread does it (daq_acq_init.h): retried
+   * with backoff while the device does not answer. */
+  daq_acq_init_t init;
+  daq_acq_init_reset(&init);
+  const uint64_t end = (uint64_t)(seconds * 1e6) + now_us;
+  unsigned first_status = 0U;
+  for (;;) {
+    const uint8_t ok = mcp3564r_init(&g_spi) == TX_SUCCESS ? DAQ_ACQ_PART_MCP : 0U;
+    if (init.attempts == 0U) first_status = g_mcp3564r_init_status;
+    daq_acq_init_result(&init, DAQ_ACQ_PART_MCP, ok, HAL_GetTick());
+    if (ok || !absent_until_us) break;
+    now_us += 1000U * daq_acq_init_retry_in(&init, HAL_GetTick());
+    sync_timers();
+    if (now_us >= end) break;
+  }
+  if (absent_until_us)
+    printf("D init_attempts %u\nD init_status_first %u\nD init_status %u\nD last_status %u\nD ready_ms %u\n",
+           init.attempts, first_status, g_mcp3564r_init_status, g_mcp3564r_last_status, HAL_GetTick());
+  if ((init.ready & DAQ_ACQ_PART_MCP) == 0U) {
     printf("D init_failed 1\nD spi_transfers %u\n", dmas + blocking_spi);
     return 0;
   }
-  const uint64_t end = (uint64_t)(seconds * 1e6) + now_us;
   uint64_t next_thread = now_us + 2000U;
   while (now_us < end) {
     /* Next event: CC1, CC2, DMA end, conversion end, thread. */

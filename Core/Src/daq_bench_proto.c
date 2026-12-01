@@ -132,7 +132,27 @@ void daq_bench_encode_info(const daq_bench_limits_t *l, uint8_t *out)
   wrf(out + 32, l->dac_gain);
   wrf(out + 36, l->dac_pin_min_v);
   wrf(out + 40, l->dac_pin_max_v);
+  /* Minor 1: what SET_WAVE accepts, from the waveform engine itself, so a
+   * host builds its controls from the board. */
+  uint8_t *x = out + DAQ_BENCH_INFO_BASE_BYTES;
+  x[0] = DAQ_BENCH_MINOR;
+  x[1] = DAQ_DAC_FLAGS_KNOWN;
+  wr16(x + 2, l->dac_control ? (uint16_t)((1U << DAQ_DAC_WAVE_ARBITRARY) - 1U) : 0U);
+  wrf(x + 4, (float)DAQ_DAC_FREQ_MIN_HZ);
+  wrf(x + 8, (float)DAQ_DAC_FREQ_MAX_HZ);
+  wrf(x + 12, (float)DAQ_DAC_NOISE_RATE_MIN_HZ);
+  wrf(x + 16, (float)DAQ_DAC_UPDATE_MAX_HZ);
+  wr16(x + 20, DAQ_DAC_STEPS_MIN);
+  wr16(x + 22, DAQ_DAC_STEPS_MAX);
+  wr32(x + 24, DAQ_DAC_DWELL_MIN_MS);
+  wr32(x + 28, DAQ_DAC_DWELL_MAX_MS);
+  wr32(x + 32, DAQ_DAC_SWEEP_MIN_MS);
+  wr32(x + 36, DAQ_DAC_SWEEP_MAX_MS);
+  wr16(x + 40, DAQ_DAC_DUTY_MIN_Q16);
+  wr16(x + 42, DAQ_DAC_DUTY_MAX_Q16);
 }
+
+static uint8_t u8_status(uint32_t v) { return v > 0xFEU ? 0xFFU : (uint8_t)v; }
 
 void daq_bench_encode_status(const daq_bench_status_t *s, uint8_t *out)
 {
@@ -160,6 +180,51 @@ void daq_bench_encode_status(const daq_bench_status_t *s, uint8_t *out)
     wrf(p + 16, s->dac[c].readback_v);
     wr16(p + 20, s->dac[c].code);
   }
+  const daq_bench_acq_t *a = &s->acq;
+  uint8_t *x = out + DAQ_BENCH_STATUS_BASE_BYTES;
+  x[0] = DAQ_BENCH_MINOR;
+  x[1] = a->ready;
+  x[2] = a->tried;
+  x[3] = (uint8_t)((a->mcp_state & 0x0FU) | (a->mcp_dma_busy ? 0x10U : 0U) | (a->mcp_recovery_needed ? 0x20U : 0U));
+  x[4] = u8_status(a->board_init_status);
+  x[5] = u8_status(a->mcp_init_status);
+  x[6] = u8_status(a->en12v_readback);
+  x[7] = u8_status(a->sample_status);
+  wr16(x + 8, a->mcp_last_status > 0xFFU ? 0xFFFFU : (uint16_t)a->mcp_last_status);
+  const uint32_t words[] = {a->init_attempts, a->init_failures, a->sample_ok, a->sample_fail, a->retry_in_ms,
+                            a->mcp_sample_age_ms, a->analog_sample_age_ms, a->mcp_frames, a->mcp_scans_timed_out,
+                            a->mcp_status_faults, a->mcp_recoveries, a->mcp_recovery_failures, a->mcp_dma_timeouts};
+  _Static_assert(12U + 4U * (sizeof(words) / sizeof(words[0])) == DAQ_BENCH_STATUS_ACQ_BYTES, "STATUS acq block");
+  for (unsigned i = 0U; i < sizeof(words) / sizeof(words[0]); ++i) wr32(x + 12U + 4U * i, words[i]);
+  for (unsigned c = 0U; c < 2U; ++c) {
+    const daq_bench_wave_t *w = &s->wave[c];
+    uint8_t *q = out + DAQ_BENCH_STATUS_BASE_BYTES + DAQ_BENCH_STATUS_ACQ_BYTES + DAQ_BENCH_STATUS_WAVE_BYTES * c;
+    q[0] = w->waveform;
+    q[1] = w->flags;
+    q[2] = w->clamp_flags;
+    wr16(q + 4, w->steps);
+    wr16(q + 6, w->phase_q16);
+    wr16(q + 8, w->duty_q16);
+    wr16(q + 10, w->lease_ms);
+    wrf(q + 12, w->amplitude_v);
+    wrf(q + 16, w->offset_v);
+    wrf(q + 20, w->frequency_hz);
+    wrf(q + 24, w->frequency_stop_hz);
+    wrf(q + 28, w->actual_frequency_hz);
+    wr32(q + 32, w->dwell_ms);
+    wr32(q + 36, w->sweep_ms);
+  }
+}
+
+uint8_t daq_bench_mcp_reason(uint8_t ready, uint8_t tried, uint8_t recovery_needed, uint8_t flags,
+                             uint16_t age_ms)
+{
+  if ((ready & DAQ_BENCH_PART_MCP) == 0U)
+    return (tried & DAQ_BENCH_PART_MCP) ? DAQ_BENCH_REASON_MCP_FAULT : DAQ_BENCH_REASON_NOT_STARTED;
+  if (recovery_needed) return DAQ_BENCH_REASON_MCP_RECOVERING;
+  if ((flags & DAQ_BENCH_MCP_VALID) == 0U) return DAQ_BENCH_REASON_NO_SAMPLE;
+  if (age_ms == 0xFFFFU) return DAQ_BENCH_REASON_STALE;
+  return DAQ_BENCH_REASON_NONE;
 }
 
 void daq_bench_encode_sample(const daq_bench_sample_t *s, uint8_t *out)
@@ -176,6 +241,7 @@ void daq_bench_encode_sample(const daq_bench_sample_t *s, uint8_t *out)
     p[0] = m->channel;
     p[1] = m->flags;
     p[2] = m->unit;
+    p[3] = m->reason;
     wr16(p + 4, m->age_ms);
     wr32(p + 6, (uint32_t)m->code);
     wrf(p + 10, m->pin_v);
@@ -189,6 +255,11 @@ void daq_bench_encode_sample(const daq_bench_sample_t *s, uint8_t *out)
     wrf(p, s->dac_output_v[c]);
     wrf(p + 4, s->dac_readback_v[c]);
   }
+  p[0] = DAQ_BENCH_MINOR;
+  p[1] = s->acq_ready;
+  p[2] = s->dac_active;
+  wrf(p + 4, s->dac_setpoint_v[0]);
+  wrf(p + 8, s->dac_setpoint_v[1]);
 }
 
 void daq_bench_encode_dac_result(uint8_t channel, uint8_t result, uint8_t enable, float requested_v,
@@ -215,6 +286,38 @@ int daq_bench_decode_set_dac(const uint8_t *p, uint16_t len, daq_bench_set_dac_t
   if (out->channel >= 2U || out->enable > 1U || (out->enable && !isfinite(out->volts)))
     return DAQ_BENCH_ERR_BAD_VALUE;
   return 0;
+}
+
+int daq_bench_decode_set_wave(const uint8_t *p, uint16_t len, daq_bench_set_wave_t *out)
+{
+  if (!p || !out || len != DAQ_BENCH_SET_WAVE_BYTES) return DAQ_BENCH_ERR_BAD_LENGTH;
+  *out = (daq_bench_set_wave_t){
+    .channel = p[0], .enable = p[1], .waveform = p[2], .flags = p[3],
+    .lease_ms = rd16(p + 4), .steps = rd16(p + 6), .phase_q16 = rd16(p + 8), .duty_q16 = rd16(p + 10),
+    .amplitude_v = rdf(p + 12), .offset_v = rdf(p + 16), .frequency_hz = rdf(p + 20),
+    .frequency_stop_hz = rdf(p + 24), .dwell_ms = rd32(p + 28), .sweep_ms = rd32(p + 32),
+    .request_id = rd32(p + 36)};
+  if (out->channel >= 2U || out->enable > 1U) return DAQ_BENCH_ERR_BAD_VALUE;
+  if (!out->enable) return 0;
+  /* An arbitrary table needs the station's verified upload. */
+  if (out->waveform >= DAQ_DAC_WAVE_ARBITRARY || (out->flags & ~DAQ_DAC_FLAGS_KNOWN) != 0U)
+    return DAQ_BENCH_ERR_BAD_VALUE;
+  if (!isfinite(out->amplitude_v) || !isfinite(out->offset_v) || !isfinite(out->frequency_hz) ||
+      !isfinite(out->frequency_stop_hz))
+    return DAQ_BENCH_ERR_BAD_VALUE;
+  return 0;
+}
+
+void daq_bench_wave_command(const daq_bench_set_wave_t *w, daq_dac_command_t *out)
+{
+  const bool dc = w->waveform == DAQ_DAC_WAVE_DC;
+  *out = (daq_dac_command_t){
+    .channel = w->channel, .enable = w->enable, .waveform = w->waveform, .flags = w->flags,
+    .amplitude_v = dc ? 0.0f : daq_dac_connector_to_pin(w->amplitude_v),
+    .offset_v = daq_dac_connector_to_pin(w->offset_v),
+    .frequency_hz = w->frequency_hz, .frequency_stop_hz = w->frequency_stop_hz,
+    .steps = w->steps, .lease_ms = w->lease_ms, .phase_q16 = w->phase_q16, .duty_q16 = w->duty_q16,
+    .dwell_ms = w->dwell_ms, .sweep_ms = w->sweep_ms, .sequence = w->request_id};
 }
 
 int daq_bench_decode_stream(const uint8_t *p, uint16_t len, uint16_t *rate_hz)
@@ -359,6 +462,34 @@ static size_t handle(daq_bench_server_t *srv, uint8_t version, uint8_t type, uin
       srv->dac_request = r;
       srv->dac_started_ms = now_ms;
       return 0U; /* DAC_RESULT follows once the service has applied it. */
+    }
+    case DAQ_BENCH_SET_WAVE: {
+      daq_bench_set_wave_t w;
+      const int err = daq_bench_decode_set_wave(payload, len, &w);
+      if (err) return error_frame((uint8_t)err, type, seq, out, cap);
+      if (srv->dac_pending) return error_frame(DAQ_BENCH_ERR_BUSY, type, seq, out, cap);
+      const daq_bench_set_dac_t r = {.channel = w.channel, .enable = w.enable, .lease_ms = w.lease_ms,
+                                     .volts = w.offset_v, .request_id = w.request_id};
+      daq_bench_limits_t limits = {0};
+      if (srv->ops.limits) srv->ops.limits(srv->ops.user, &limits);
+      if (!limits.dac_control || !srv->ops.set_wave || !srv->ops.dac_done)
+        return dac_result_frame(srv, &r, seq, DAQ_BENCH_DAC_UNAVAILABLE, NAN, 0U, out, cap);
+      if (w.enable) {
+        /* The station's whole-waveform check: offset -/+ amplitude inside
+         * the connector window, refused here with nothing changed. */
+        daq_dac_command_t probe;
+        daq_bench_wave_command(&w, &probe);
+        const daq_dac_result_t range = daq_dac_check_range(&probe);
+        if (range != DAQ_DAC_RESULT_OK)
+          return dac_result_frame(srv, &r, seq, (uint8_t)range, NAN, 0U, out, cap);
+      }
+      srv->ops.set_wave(srv->ops.user, &w);
+      srv->dac_used = 1U;
+      srv->dac_pending = 1U;
+      srv->dac_seq = seq;
+      srv->dac_request = r;
+      srv->dac_started_ms = now_ms;
+      return 0U;
     }
     default:
       return error_frame(DAQ_BENCH_ERR_UNKNOWN_TYPE, type, seq, out, cap);

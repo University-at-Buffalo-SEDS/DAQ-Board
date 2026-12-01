@@ -96,12 +96,16 @@ python3 $T ui                             # Desktop UI with live charts.
 python3 $T ui --web                       # Browser page instead (stdlib only).
 python3 $T --list-ports                   # Lists ports, marks ST-Links (opens none).
 python3 $T info                           # Protocol version and the board's DAC limits.
-python3 $T status                         # Network/gate state, DAC owners, off reasons.
-python3 $T read                           # One sample of every channel.
+python3 $T status                         # Network/gate state, DAC owners, off reasons,
+                                          # acquisition health (what runs, why not, retry).
+python3 $T read                           # One sample of every channel (invalid ones say why).
 python3 $T stream --rate 10 --count 100 --csv run1.csv
 python3 $T set-dac --channel 0 --volts 1.0             # Hold until Ctrl-C.
 python3 $T set-dac --channel 0 --volts 1.0 --hold 30   # Hold 30 s, then off.
 python3 $T set-dac --channel 1 --volts 0.5 --hold 0    # Set once; the lease ends it.
+python3 $T set-wave --channel 1 --waveform sine --offset 1.0 --amplitude 0.5 --frequency 10
+python3 $T set-wave --channel 0 --waveform chirp --offset 1.0 --amplitude 0.4 \
+           --frequency 10 --frequency-stop 1000 --sweep-s 10 --log-sweep --hold 60
 python3 $T off                            # Both channels (or --channel N).
 python3 $T --port /dev/ttyACM0 info       # A port by name (COM5, /dev/cu.usbmodem1...).
 python3 $T --serial 0029001F info         # One of several ST-Links.
@@ -230,13 +234,20 @@ strip charts of any selection of channels over 10–600 s, and Record CSV.
 - A bench request never touches a channel the station drives; a station
   command replaces a bench output at once.
 - A cached flight state must be Startup or Idle (no state is fine).
-- DC levels only, **in P10 connector volts**, 0.10–2.00 V at the connector
+- DC levels (SET_DAC) and, with protocol 2.1 firmware, the station's
+  built-in waveforms (SET_WAVE: square, sine, triangle, staircase, sawtooth,
+  chirp, noise; never an uploaded table), with the station's parameters.
+  A waveform must stay inside the window over its whole swing (offset ±
+  amplitude); timing values outside INFO's ranges are clamped by the board
+  and shown in `status`. Levels are **in P10 connector volts**, 0.10–2.00 V at the connector
   (the limits and the board's output gain are read from INFO; at the default
   gain 2 the DAC pin sees 0.05–1.00 V). Out-of-range levels are refused by
   this tool before sending and by the board with result 7; the output is
   unchanged. The setpoint and the applied level are connector volts; the
   data-register and ADC4 readback values are pin volts (connector = gain x
-  pin). Levels below 0.40 V at the connector (0.20 V at the pin) are outside
+  pin). Both outputs have a readback: the STM32's internal DAC1_OUT1/OUT2 →
+  ADC4 path, so it measures the DAC pin, not P10 (no ADC on the U19 outputs);
+  NaN while the output is off. Levels below 0.40 V at the connector (0.20 V at the pin) are outside
   the DAC's specified-accuracy range and may read a few millivolts off.
 - Each output has a lease (1–10 s, default 3 s). The tool repeats the
   identical SET_DAC with a fresh request id about every lease/3; if the tool

@@ -1,6 +1,7 @@
 """Host side of the bench link: requests, replies, streaming and DAC holds."""
 from __future__ import annotations
 
+import dataclasses
 import random
 import threading
 import time
@@ -31,6 +32,7 @@ class Hold:
     next_due: float
     sent: int = 0
     last: P.DacResult | None = None
+    wave: P.SetWave | None = None  # A SET_WAVE hold; None: a SET_DAC level.
 
 
 class BenchClient:
@@ -203,6 +205,52 @@ class BenchClient:
             raise BenchError("DAC_RESULT does not match the request")
         return r
 
+    def set_wave(self, wave: P.SetWave) -> P.DacResult:
+        """One SET_WAVE with enable=1 (protocol minor 1). The waveform must be
+        one INFO lists and every level it plays inside INFO's connector
+        window (LimitError: nothing was sent). Repeating the identical
+        request renews the lease without restarting the waveform."""
+        info = self.require_info()
+        if info.minor < 1:
+            raise BenchError("this firmware does not support SET_WAVE (protocol 2.0): update the DAQ firmware")
+        if not info.wave_mask >> wave.waveform & 1:
+            raise BenchError(f"the board does not accept a {P.WAVEFORMS[wave.waveform] if wave.waveform < len(P.WAVEFORMS) else wave.waveform} "
+                             f"waveform over the bench (accepts: {', '.join(info.waveforms) or 'none'})")
+        P.check_wave(wave, info)
+        rid = self.next_request_id()
+        w = dataclasses.replace(wave, enable=True, lease_ms=self._lease(wave.lease_ms), request_id=rid)
+        f = self.request(P.SET_WAVE, P.build_set_wave(w), expect=P.DAC_RESULT)
+        r = P.parse_dac_result(f.payload)
+        if r.request_id != rid or r.channel != wave.channel:
+            raise BenchError("DAC_RESULT does not match the request")
+        return r
+
+    def hold_wave(self, channel: int, shape: str | int, values: dict,
+                  lease_ms: int | None = None) -> P.DacResult:
+        """Hold a waveform given as the station's/UI's fields (see
+        P.wave_from_values and bench_waveforms.py), with lease keepalive."""
+        return self.hold_set_wave(P.wave_from_values(channel, shape, values, lease_ms))
+
+    def hold_set_wave(self, wave: P.SetWave) -> P.DacResult:
+        """set_wave() and keep it: the identical request is repeated about
+        every lease/3 (the board keeps the waveform's phase) until
+        release() or close()."""
+        lease = self._lease(wave.lease_ms)
+        wave = dataclasses.replace(wave, lease_ms=lease)
+        r = self.set_wave(wave)
+        ch = wave.channel
+        name = P.WAVEFORMS[wave.waveform]
+        with self.lock:
+            if r.ok:
+                self.holds[ch] = Hold(ch, float(wave.offset_v), lease, lease / 3000.0,
+                                      self.clock() + lease / 3000.0, 1, r, wave)
+                self.event("dac", f"OUT{ch + 1} {name} offset {wave.offset_v:.4f} V amplitude "
+                           f"{wave.amplitude_v:.4f} V (lease {lease} ms)", channel=ch)
+            else:
+                self.holds.pop(ch, None)
+                self.event("refused", f"OUT{ch + 1} {name}: {r.result_name}", channel=ch)
+        return r
+
     def off(self, channel: int) -> P.DacResult:
         self.holds.pop(channel, None)
         self.require_info()
@@ -246,7 +294,7 @@ class BenchClient:
             if now < h.next_due:
                 continue
             try:
-                r = self.set_dac(ch, h.volts, h.lease_ms)
+                r = self.set_wave(h.wave) if h.wave is not None else self.set_dac(ch, h.volts, h.lease_ms)
             except P.VersionMismatch:
                 self.holds.clear()
                 raise

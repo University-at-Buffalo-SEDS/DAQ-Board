@@ -46,8 +46,19 @@ typedef struct
   int32_t vrefint_code; /* -1 when the conversion failed */
 } daq_supply_sample_t;
 
+/* Latest bring-up stage that failed (0 ok, 1 ADC1, 2 ADC4, 3 DAC,
+ * 4 MCP3564R; UINT32_MAX before the first attempt) and the latest sample
+ * pass status (0 ok, 1 ADC1, 2 ADC4, 3 DAC readback, 4 MCP3564R). */
+extern volatile uint32_t g_daq_board_init_status;
+extern volatile uint32_t g_daq_board_sample_status;
+/* Brings up every part (DAQ_ACQ_PARTS): TX_SUCCESS only when all run. */
 UINT daq_board_init(void);
-UINT daq_board_sample(daq_snapshot_t *snapshot);
+/* Tries the DAQ_ACQ_PART_* bits in `parts`; returns those that came up. A
+ * part already running must not be passed again. */
+uint8_t daq_board_init_parts(uint8_t parts);
+/* One acquisition step over the running `parts`: a part that is down
+ * leaves its snapshot values NaN (MCP3564R: no sample). */
+UINT daq_board_sample(daq_snapshot_t *snapshot, uint8_t parts);
 /* Read VMON/IMON now, outside the 100 ms analog cadence (launch window). */
 UINT daq_board_sample_supply(void);
 /* The supply reading taken since the last call, if any (each one once). */

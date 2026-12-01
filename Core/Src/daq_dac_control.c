@@ -525,8 +525,10 @@ daq_dac_result_t daq_dac_ctrl_bench(daq_dac_ctrl_t *ctrl, const daq_dac_command_
 {
   for (unsigned c = 0U; c < DAQ_DAC_CHANNELS; ++c) actions[c] = DAQ_DAC_ACTION_NONE;
   if (!ctrl || !cmd) return DAQ_DAC_RESULT_BAD_REQUEST;
-  /* The bench sets DC levels only; "all" is an off request like the station's. */
-  if (cmd->enable && (cmd->channel >= DAQ_DAC_CHANNELS || cmd->waveform != DAQ_DAC_WAVE_DC))
+  /* The bench drives every built-in waveform; an arbitrary table needs the
+   * station's verified upload, so it is the station's alone. "All" is an
+   * off request like the station's. */
+  if (cmd->enable && (cmd->channel >= DAQ_DAC_CHANNELS || cmd->waveform == DAQ_DAC_WAVE_ARBITRARY))
     return DAQ_DAC_RESULT_BAD_REQUEST;
   /* While the network is up, or the station drives the channel, a bench
    * request is answered on the bench link only: the state the station sees
