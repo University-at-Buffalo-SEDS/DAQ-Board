@@ -323,6 +323,36 @@ class BenchApp:
                 "holding with lease keepalive" if r.ok else f"Board answered: {r.result_name}")
         return 200, {"result": r.to_dict(), **self._message(channel, r.ok, text)}
 
+    def set_wave(self, channel, shape: str, values: dict, lease_ms=None) -> tuple[int, dict]:
+        """Hold a waveform on a DAC output (the board's waveform engine).
+        Checked here like a DC level; sent only by a client that speaks the
+        bench waveform request (`hold_wave`), which INFO's `waveforms`
+        advertises."""
+        import bench_waveforms as W  # noqa: PLC0415
+        info = self.client.info
+        if channel not in (0, 1) or isinstance(channel, bool):
+            return 400, {"error": "channel must be 0 or 1"}
+        if info is None:
+            return 503, {"error": "no INFO from the board yet"}
+        if shape == "dc":
+            return self.set_dac(channel, values.get("offset_v"), lease_ms)
+        errors = W.validate(shape, values, info.to_dict())
+        hold_wave = getattr(self.client, "hold_wave", None)
+        if not errors and hold_wave is None:
+            errors = ["this host tool cannot send waveforms to this board yet"]
+        if errors:
+            text = "Rejected by the host, not sent: " + "; ".join(errors)
+            self.client.event("refused", f"OUT{channel + 1}: {text}", channel=channel)
+            return 400, {"error": text, **self._message(channel, False, text)}
+        try:
+            r = hold_wave(channel, shape, values, lease_ms)
+        except (BenchError, OSError) as e:
+            return 502, {"error": str(e), **self._message(channel, False, str(e))}
+        label = W.SHAPE_LABELS.get(shape, shape)
+        text = (f"Board accepted {label}; holding with lease keepalive" if r.ok
+                else f"Board answered: {r.result_name}")
+        return 200, {"result": r.to_dict(), **self._message(channel, r.ok, text)}
+
     def dac_off(self, channel) -> tuple[int, dict]:
         if channel not in (0, 1) or isinstance(channel, bool):
             return 400, {"error": "channel must be 0 or 1"}

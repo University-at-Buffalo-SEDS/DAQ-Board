@@ -2,8 +2,18 @@
 
 Operates the DAQ board over the ST-Link virtual COM port (USART1, 115200 8N1)
 with no CAN network: reads every MCP3564R channel and the STM32 analog values,
-and sets DC levels on the two DAC outputs. The protocol is specified in
-[docs/stlink-bench.md](../../docs/stlink-bench.md); this tool is its host side.
+plots them live, and sets DC levels on the two DAC outputs. The protocol is
+specified in [docs/stlink-bench.md](../../docs/stlink-bench.md); this tool is
+its host side.
+
+## Quick start
+
+```sh
+python3 tools/daq_bench/daq_bench.py ui
+```
+
+That is all: the first run sets up the Python environment (below), finds
+the ST-Link and opens the window. `--simulate ui` runs without hardware.
 
 ## Connecting
 
@@ -28,18 +38,24 @@ Port names and drivers:
 
 ## Installing
 
-Requires Python 3.10+. Nothing else to install by hand: like the board repos'
-`build.py`, `daq_bench.py` keeps its own virtual environment. The first run
-creates `tools/daq_bench/.venv` (with [uv](https://docs.astral.sh/uv/) when it
-is on PATH, else `python -m venv`), installs the pinned
-[requirements.txt](requirements.txt) into it (`uv pip install`, else pip:
-pyserial, PySide6-Essentials, pyqtgraph, numpy; about 300 MB on disk, the
-first install takes a minute without uv) and re-runs itself there. Later
-runs skip the install until `requirements.txt` changes (a hash is stored in
-the venv). `--no-venv` or `DAQ_BENCH_NO_VENV=1` uses the current Python
-instead; delete `tools/daq_bench/.venv` to rebuild it. The command-line
-commands, `ui --web` and `--simulate` need only the standard library (plus
-pyserial for a real port); the desktop UI needs the venv's packages.
+Requires Python 3.10+. Nothing else to install by hand: every `daq_bench.py`
+command first makes sure the repository's `.venv` exists (the same venv the
+board's LaunchCore tools use) and has the pinned
+[requirements.txt](requirements.txt) (pyserial, PySide6-Essentials,
+pyqtgraph, numpy; about 300 MB on disk), then re-runs itself inside it:
+
+- the venv is created with [uv](https://docs.astral.sh/uv/) when it is on
+  PATH, else (or when `uv venv` fails) with `python -m venv`;
+- packages are installed with `uv pip install`; if that fails (often an
+  unwritable uv cache, e.g. `~/.cache/uv` once created with sudo) it retries
+  `uv pip install --no-cache`, then `ensurepip` + the venv's pip;
+- a hash of the requirements is stored in the venv, so later runs start at
+  once until `requirements.txt` changes;
+- `DAQ_BENCH_VENV=dir` uses another venv; `--no-venv` or
+  `DAQ_BENCH_NO_VENV=1` uses the current Python (the command line, `ui --web`
+  and `--simulate` need only the standard library, plus pyserial for a real
+  port). If the venv cannot be prepared the tool says why and carries on
+  with the current Python.
 
 Per OS:
 
@@ -47,24 +63,49 @@ Per OS:
 |---|---|
 | Linux | glibc 2.34 or newer (Ubuntu 22.04+, Debian 12+, Fedora 35+) for the PySide6 6.11 wheels. Qt needs the usual desktop libraries (`libxkbcommon-x11-0`, `libxcb-cursor0` on X11; Wayland works too, or force X11 with `QT_QPA_PLATFORM=xcb`). |
 | macOS | macOS 13 or newer, Intel or Apple silicon (universal2 wheels). Use the python.org or Homebrew Python 3.10+; the first window may take a few seconds while macOS verifies the Qt libraries. |
-| Windows | Windows 10/11, x64 or arm64, Python from python.org or `winget install Python.Python.3.12`. Run `py tools\daq_bench\daq_bench.py ...`; the venv's interpreter is `tools\daq_bench\.venv\Scripts\python.exe`. Ctrl-C in the console closes the window and turns outputs off. |
+| Windows | Windows 10/11, x64 or arm64, Python from python.org or `winget install Python.Python.3.12`. Run `py tools\daq_bench\daq_bench.py ...`; the venv's interpreter is `.venv\Scripts\python.exe`. Ctrl-C in the console closes the window and turns outputs off. |
+
+## Finding the ST-Link
+
+`--port` is optional. Without it the tool looks at the serial ports the OS
+reports (pyserial's list_ports; nothing is opened) and recognises ST-Links by
+STMicroelectronics' USB vendor id 0x0483 with an ST-Link product id
+(0x374B, 0x3752 V2-1; 0x374E, 0x374F, 0x3753, 0x3754 V3; 0x3757 V3PWR) or
+"STLINK"/"ST-LINK" in the product name or description:
+
+- exactly one ST-Link: it is used, and the tool prints which;
+- several: `--serial SN` (USB serial number or a prefix of it; `--probe` is
+  the same option) picks one; otherwise each is asked for INFO (the DAQ
+  stays silent until it gets a valid request, so this is harmless) and the
+  only one that answers as a DAQ is used; otherwise the port used last
+  time; otherwise a numbered list to choose from on a terminal, or an error
+  listing them when not interactive;
+- none: a message with the usual causes (V2/clone without a VCP, cable,
+  STDC14, the Linux `dialout`/`uucp` group, the Windows driver).
+
+The last port used is remembered per user (`~/.config/daq_bench/config.json`
+on Linux, `~/Library/Application Support/daq_bench/` on macOS,
+`%APPDATA%\daq_bench\` on Windows; `DAQ_BENCH_CONFIG=file` overrides).
+`--list-ports` lists every port and marks the ST-Links.
 
 ## Command line
 
 ```sh
 T=tools/daq_bench/daq_bench.py            # Runs from any directory.
-python3 $T --list-ports                   # Lists ports (does not open them).
-python3 $T --port /dev/ttyACM0 info       # Protocol version and the board's DAC limits.
-python3 $T --port /dev/ttyACM0 status     # Network/gate state, DAC owners, off reasons.
-python3 $T --port /dev/ttyACM0 read       # One sample of every channel.
-python3 $T --port /dev/ttyACM0 stream --rate 10 --count 100 --csv run1.csv
-python3 $T --port /dev/ttyACM0 set-dac --channel 0 --volts 1.0             # Hold until Ctrl-C.
-python3 $T --port /dev/ttyACM0 set-dac --channel 0 --volts 1.0 --hold 30   # Hold 30 s, then off.
-python3 $T --port /dev/ttyACM0 set-dac --channel 1 --volts 0.5 --hold 0    # Set once; the lease ends it.
-python3 $T --port /dev/ttyACM0 off                  # Both channels (or --channel N).
-python3 $T --port /dev/ttyACM0 ui                   # Desktop UI with live charts.
-python3 $T --port /dev/ttyACM0 ui --web             # Browser page instead (stdlib only).
-python3 $T --simulate <any command>                 # No hardware.
+python3 $T ui                             # Desktop UI with live charts.
+python3 $T ui --web                       # Browser page instead (stdlib only).
+python3 $T --list-ports                   # Lists ports, marks ST-Links (opens none).
+python3 $T info                           # Protocol version and the board's DAC limits.
+python3 $T status                         # Network/gate state, DAC owners, off reasons.
+python3 $T read                           # One sample of every channel.
+python3 $T stream --rate 10 --count 100 --csv run1.csv
+python3 $T set-dac --channel 0 --volts 1.0             # Hold until Ctrl-C.
+python3 $T set-dac --channel 0 --volts 1.0 --hold 30   # Hold 30 s, then off.
+python3 $T set-dac --channel 1 --volts 0.5 --hold 0    # Set once; the lease ends it.
+python3 $T off                            # Both channels (or --channel N).
+python3 $T --port /dev/ttyACM0 info       # A port by name (COM5, /dev/cu.usbmodem1...).
+python3 $T --serial 0029001F info         # One of several ST-Links.
+python3 $T --simulate <any command>       # No hardware.
 ```
 
 `--json` prints machine-readable output. Exit codes: 0 ok, 1 link/port error,
@@ -74,7 +115,7 @@ or SIGTERM turns off every output the tool is holding.
 
 ## Desktop UI
 
-`daq_bench.py --port ... ui` (or `--simulate ui`) opens a native window
+`daq_bench.py ui` (or `--simulate ui`) opens a native window
 (PySide6 + pyqtgraph) in the ground station's dark theme and colours. It
 streams at `--rate` (default 20 Hz, the firmware's maximum) and keeps
 `--history` seconds (default 600). Screenshot description: a status row of
@@ -86,11 +127,17 @@ before now, auto-scaled Y) and min / max / mean over the window underneath;
 the DAC panel on the right shows the bench-gate banner (green when the bench
 may drive the DAC, red with the reason when not) and one box per output.
 
+- **Port picker** in the top row: the serial ports (ST-Links first),
+  **Rescan** and **Connect**/**Disconnect**. The window opens even with no
+  ST-Link; while disconnected it rescans every 2 s and connects by itself
+  when exactly one ST-Link appears. Switching or disconnecting turns the
+  held outputs off first.
 - **Channels**: every MCP3564R channel in engineering units (calibrated kg /
   psi / V from the board) and, hidden by default, its pin volts; the 17 STM32
   analog values (V / A); VDDA and the MCP3564R die temperature; for each DAC
-  output the commanded level and the ADC4 readback in P10 connector volts
-  with the **set point drawn dashed** on both charts, plus the pin-volt
+  output (both OUT1 and OUT2) the commanded level and the ADC4 readback in
+  P10 connector volts, each on its own chart with the **set point (or the
+  commanded waveform) drawn dashed**, plus the pin-volt
   data-register/readback values (hidden by default).
 - **Time window** 10 s / 30 s / 2 min / 10 min. Each chart is decimated to
   the min and max of every pixel column, so spikes always show and a 10-minute
@@ -110,14 +157,24 @@ may drive the DAC, red with the reason when not) and one box per output.
   and match between the two views. Order, visibility, fixed ranges, window
   and view are remembered (Qt settings; `DAQ_BENCH_SETTINGS=file.ini`
   overrides the location).
-- **Readings** tab: the MCP3564R table (flags, conversion age, code, pin
+- **Readings** tab: every STATUS field the board reports (fields newer
+  firmware adds appear without a tool change), the MCP3564R table (flags, conversion age, code, pin
   volts, value, calibrated) and the STM32 analog values. **Events** tab: the
   link log, refusals in red.
 - **DAC** panel per output: owner, active / off reason, set point,
   data-register and readback volts, code, last bench result, keepalive; a
   level box and slider that only accept the board's INFO limits, lease, Set
   and Off. Set is disabled, with the reason shown, while the bench gate is
-  closed. Refusals (host limit check, board result such as "refused: network
+  closed. When the board's INFO reports bench waveforms, a **Waveform**
+  selector (DC plus each shape it reports: sine, square, triangle,
+  sawtooth/ramp, staircase, chirp, noise) shows the ground station's
+  fields with its names, units and ranges, narrowed by the limits the
+  board reports (offset/centre, peak amplitude, frequency, start phase,
+  duty, steps/dwell, ramp down, stop frequency/sweep time/log sweep); the
+  whole waveform must stay inside the connector window, and the commanded
+  waveform is drawn on that output's charts. Boards that report no
+  waveforms show DC only. Fields STATUS adds per channel are listed under
+  it. Refusals (host limit check, board result such as "refused: network
   up") appear in red under the output.
 - **Record CSV** writes every sample from then on to
   `daq_bench_YYYYmmdd_HHMMSS.csv` in `--record-dir` (never overwritten).
@@ -150,7 +207,7 @@ limit: a SAMPLE frame is 323 bytes, so 20 Hz uses 56 % of 115200 baud; the
 
 ## Web UI (`ui --web`)
 
-The standard-library alternative: `daq_bench.py --port ... ui --web` serves a
+The standard-library alternative: `daq_bench.py ui --web` serves a
 single page on `http://127.0.0.1:8765/` (`--http-port 0` picks a free port;
 it never listens on other interfaces) and opens a browser unless
 `--no-browser`. It shows the same readings, DAC controls and gate banner,
@@ -196,9 +253,11 @@ output looped back to SAR_IN1 and to the readback.
 | `bench_client.py` | Requests, retries, streaming, DAC holds with keepalive |
 | `bench_app.py` | UI-independent session: polling, history, series, CSV, DAC requests |
 | `bench_plot.py` | Plot data (numpy): column buffer, min/max decimation, stats |
-| `bench_qt.py` | Desktop UI (PySide6 + pyqtgraph), worker thread |
+| `bench_qt.py` | Desktop UI (PySide6 + pyqtgraph), worker thread, port picker |
+| `bench_discover.py` | Finds the ST-Link port; remembers the last one |
+| `bench_waveforms.py` | Waveform modes from INFO, the ground station's fields, checks, commanded shape |
 | `bench_web.py`, `bench_page.html` | Browser UI (`ui --web`) |
-| `venv_bootstrap.py`, `requirements.txt` | The tool's venv (created on first run) and pinned packages |
+| `venv_bootstrap.py`, `requirements.txt` | The repository venv (created on first run) and pinned packages |
 | `daq_bench.py` | Command line entry point |
 
 ## Tests
@@ -206,7 +265,7 @@ output looped back to SAR_IN1 and to the readback.
 ```sh
 python3 -m unittest discover -s tests -p 'test_daq_bench_tool.py'   # This tool (~2 s).
 python3 -m unittest discover -s tests -p 'test_bench_proto.py'      # Firmware C + codec interop.
-tools/daq_bench/.venv/bin/python -m unittest discover -s tests -p 'test_daq_bench_gui.py'
+.venv/bin/python -m unittest discover -s tests -p 'test_daq_bench_gui.py'
 ```
 
 All run in the repository's host suite (`python3 -m unittest discover -s

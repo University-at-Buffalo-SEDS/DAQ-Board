@@ -97,8 +97,8 @@ button:disabled{opacity:.45;cursor:not-allowed}
 const INITIAL = /*INITIAL*/null;
 const COLORS = ["#2456c9","#c0392b","#1a7f4b","#8e44ad","#d35400","#16a085","#7f8c8d","#b7950b"];
 let state = null, rows = [], lastN = 0;
-let selected = new Set(["mcp0_cal","mcp1_cal","dac0_out","dac0_rb","SAR_IN1","VIN_V"]);
-try { const s = JSON.parse(localStorage.getItem("daqbench.sel") || "null"); if (Array.isArray(s)) selected = new Set(s); } catch (e) {}
+let selected = new Set(["mcp0_cal","mcp1_cal","dac0_cmd_v","dac0_rb_v","dac1_cmd_v","dac1_rb_v","SAR_IN1","VIN_V"]);
+try { const s = JSON.parse(localStorage.getItem("daqbench.sel2") || "null"); if (Array.isArray(s)) selected = new Set(s); } catch (e) {}
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const fmt = (v, d = 4) => v === null || v === undefined ? "-" : Number(v).toFixed(d);
@@ -240,7 +240,7 @@ function buildPicker() {
   p.innerHTML = state.series.map(s => `<label><input type="checkbox" value="${esc(s.key)}" ${selected.has(s.key) ? "checked" : ""}> ${esc(s.label)} (${esc(s.unit)})</label>`).join("");
   p.querySelectorAll("input").forEach(cb => cb.addEventListener("change", () => {
     if (cb.checked) selected.add(cb.value); else selected.delete(cb.value);
-    try { localStorage.setItem("daqbench.sel", JSON.stringify([...selected])); } catch (e) {}
+    try { localStorage.setItem("daqbench.sel2", JSON.stringify([...selected])); } catch (e) {}
     draw();
   }));
 }

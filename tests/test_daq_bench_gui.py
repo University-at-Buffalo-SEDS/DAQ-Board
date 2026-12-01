@@ -5,7 +5,7 @@ The plot tests need numpy and the window tests PySide6 + pyqtgraph; both skip
 when those are missing (the repository's host suite runs on a bare Python).
 Run them in the tool's venv:
 
-  tools/daq_bench/.venv/bin/python -m unittest discover -s tests -p 'test_daq_bench_gui.py'
+  .venv/bin/python -m unittest discover -s tests -p 'test_daq_bench_gui.py'
 
 The window runs on Qt's offscreen platform (no display). Set
 DAQ_BENCH_SCREENSHOT_DIR to save screenshots of the smoke test there.
@@ -55,7 +55,7 @@ def reference_minmax(t, v, t0, t1, buckets):
     return out
 
 
-@unittest.skipIf(np is None, "numpy not installed (use tools/daq_bench/.venv)")
+@unittest.skipIf(np is None, "numpy not installed (use the repository .venv)")
 class DecimationTests(unittest.TestCase):
     def test_small_inputs_pass_through(self):
         t = np.arange(10.0)
@@ -126,7 +126,7 @@ class DecimationTests(unittest.TestCase):
         self.assertEqual(bench_plot.value_digits(100.0), 1)
 
 
-@unittest.skipIf(bench_qt is None, "PySide6/pyqtgraph not installed (use tools/daq_bench/.venv)")
+@unittest.skipIf(bench_qt is None, "PySide6/pyqtgraph not installed (use the repository .venv)")
 class DesktopUiTests(unittest.TestCase):
     """The real window against the simulator, on the offscreen platform."""
 
@@ -144,10 +144,11 @@ class DesktopUiTests(unittest.TestCase):
                             sim_board=self.board)
         settings = QtCore.QSettings(str(Path(self.dir.name) / "settings.ini"),
                                     QtCore.QSettings.Format.IniFormat)
-        self.session = bench_qt.BenchSession(self.app, settings, Path(self.dir.name))
+        self.session = bench_qt.BenchSession(None, settings, Path(self.dir.name), simulate=True)
         self.win = self.session.window
         self.win.resize(1500, 950)
-        self.session.start()
+        self.win.rescan(auto=False)
+        self.session.connect_app(self.app, "simulator")
         self.win.show()
 
     def tearDown(self):
@@ -273,6 +274,142 @@ class DesktopUiTests(unittest.TestCase):
         self.session.close()
         self.assertFalse(self.board.dac[1].active)
         self.assertEqual(self.client.holds, {})
+
+
+    def test_waveform_mode_appears_only_with_board_support(self):
+        import bench_waveforms
+        win = self.win
+        box = win.dac_boxes[0]
+        self.assertTrue(self.wait_for(lambda: box.info_seen))
+        self.spin(0.3)
+        self.assertFalse(box.mode_row.isVisibleTo(win), "DC-only board: no mode selector")
+
+        # A board that reports waveforms (the field the firmware will send).
+        orig = self.app.state
+
+        def state_with_waves():
+            st = orig()
+            st["info"]["waveforms"] = ["sine", "square", "staircase"]
+            return st
+        self.app.state = state_with_waves
+        self.assertTrue(self.wait_for(lambda: box.mode_row.isVisibleTo(win)))
+        self.assertEqual([box.mode.itemData(i) for i in range(box.mode.count())],
+                         ["dc", "sine", "square", "staircase"])
+        box.mode.setCurrentIndex(2)  # Square.
+        self.assertEqual(set(box.wave_inputs), {"offset_v", "amplitude_v", "frequency_hz", "phase_deg",
+                                                "duty_pct"})
+        self.assertFalse(box.dc_row.isVisibleTo(win))
+        # This tool's client cannot send waveforms yet (INFO lacks them here, so
+        # the host check refuses first): refused in red, nothing sent.
+        self.assertTrue(self.wait_for(lambda: box.set_btn.isEnabled()))
+        box.set_btn.click()
+        self.assertTrue(self.wait_for(lambda: "not sent" in box.msg.text()))
+        self.assertFalse(self.board.dac[0].active)
+
+        # With a client that can, the commanded waveform is drawn on OUT1's charts.
+        self.client.hold_wave = lambda ch, shape, values, lease: self.client.hold(ch, values["offset_v"])
+        old_validate = bench_waveforms.validate
+        bench_waveforms.validate = lambda shape, values, info: []
+        try:
+            box.mode.setCurrentIndex(1)  # Sine.
+            box.wave_inputs["offset_v"].setValue(1.0)
+            box.wave_inputs["amplitude_v"].setValue(0.2)
+            box.wave_inputs["frequency_hz"].setValue(0.5)
+            box.set_btn.click()
+            self.assertTrue(self.wait_for(lambda: 0 in win.waves))
+            self.assertTrue(self.wait_for(lambda: "accepted Sine" in box.msg.text()))
+            card = win.cards["dac0_cmd_v"]
+            win.scroll.ensureWidgetVisible(card)
+            self.assertTrue(self.wait_for(
+                lambda: card.setpoint.getData()[1] is not None and len(card.setpoint.getData()[1]) > 10))
+            y = card.setpoint.getData()[1]
+            self.assertLessEqual(np.nanmax(y), 1.2 + 1e-6)
+            self.assertGreaterEqual(np.nanmin(y), 0.8 - 1e-6)
+            self.shot("daq_bench_waveform.png")
+        finally:
+            bench_waveforms.validate = old_validate
+
+
+@unittest.skipIf(bench_qt is None, "PySide6/pyqtgraph not installed (use the repository .venv)")
+class PortPickerTests(unittest.TestCase):
+    """Port list, auto-connect, switching and disconnecting, with fake
+    serial ports whose sessions are simulators."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication(["test"])
+
+    def setUp(self):
+        from types import SimpleNamespace
+        self.dir = tempfile.TemporaryDirectory()
+        os.environ["DAQ_BENCH_CONFIG"] = str(Path(self.dir.name) / "config.json")
+        self.boards = {}
+        self.ports = [SimpleNamespace(device="/dev/ttyUSB0", description="USB-UART", vid=0x10C4,
+                                      pid=0xEA60, serial_number="X", manufacturer="Silicon Labs",
+                                      product="CP2102")]
+        self.fail = set()
+
+        def make_app(port):
+            if port in self.fail:
+                raise OSError("permission denied")
+            board = self.boards[port] = SimBoard()
+            client = BenchClient(SimulatorTransport(board), timeout=0.3)
+            return BenchApp(client, rate_hz=20, port_name=port, sim_board=None)
+
+        self.session = bench_qt.BenchSession(make_app, None, Path(self.dir.name))
+        self.win = self.session.window
+        self.comports = lambda: list(self.ports)
+
+    def tearDown(self):
+        self.session.close()
+        self.win.close()
+        self.win.deleteLater()
+        os.environ.pop("DAQ_BENCH_CONFIG", None)
+        self.dir.cleanup()
+
+    def wait_for(self, cond, timeout=5.0):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end and not cond():
+            loop = QtCore.QEventLoop()
+            QtCore.QTimer.singleShot(50, loop.quit)
+            loop.exec()
+        return cond()
+
+    def stlink(self, dev, sn):
+        from types import SimpleNamespace
+        return SimpleNamespace(device=dev, description="STLINK-V3", vid=0x0483, pid=0x374E,
+                               serial_number=sn, manufacturer="STMicroelectronics", product="STLINK-V3")
+
+    def test_auto_connect_switch_and_disconnect(self):
+        self.win.rescan(auto=True, comports=self.comports)
+        self.assertIsNone(self.session.app, "a non-ST port is listed but never auto-connected")
+        self.assertIn("not an ST-Link", self.win.port_box.itemText(0))
+        self.ports.append(self.stlink("/dev/ttyACM0", "AAA"))
+        self.win.rescan(auto=True, comports=self.comports)
+        self.assertEqual(self.win.port_box.itemData(0), "/dev/ttyACM0")  # ST-Links first.
+        self.assertIsNotNone(self.session.app)
+        self.assertEqual(self.win.connected_port, "/dev/ttyACM0")
+        self.assertTrue(self.wait_for(lambda: len(self.win.buffer) > 3))
+        self.assertTrue(self.wait_for(lambda: Path(os.environ["DAQ_BENCH_CONFIG"]).exists()))
+        self.assertIn("AAA", Path(os.environ["DAQ_BENCH_CONFIG"]).read_text())
+        self.win.request_set.emit(0, 1.0, 0)
+        board = self.boards["/dev/ttyACM0"]
+        self.assertTrue(self.wait_for(lambda: board.dac[0].active))
+
+        # Switching ports turns the old session's outputs off first.
+        self.win.request_connect.emit("/dev/ttyUSB0")
+        self.assertFalse(board.dac[0].active)
+        self.assertEqual(self.win.connected_port, "/dev/ttyUSB0")
+        self.assertEqual(len(self.win.buffer), 0)
+        self.win.connect_btn.click()  # Disconnect.
+        self.assertIsNone(self.session.app)
+        self.assertEqual(self.win.connect_btn.text(), "Connect")
+        # A port that cannot be opened: message, still disconnected, no retry loop.
+        self.fail.add("/dev/ttyACM0")
+        self.win.rescan(auto=True, comports=self.comports)
+        self.win.request_connect.emit("/dev/ttyACM0")
+        self.assertIsNone(self.session.app)
+        self.assertIn("permission denied", self.win.gate.text())
 
 
 if __name__ == "__main__":

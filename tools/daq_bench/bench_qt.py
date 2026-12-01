@@ -22,11 +22,13 @@ from pathlib import Path
 
 os.environ.setdefault("PYQTGRAPH_QT_LIB", "PySide6")
 
+import numpy as np  # noqa: E402
 import pyqtgraph as pg  # noqa: E402
 from PySide6 import QtCore, QtGui, QtWidgets  # noqa: E402
 
 import protocol as P  # noqa: E402
-from bench_app import COLUMNS, GATE_HELP, BenchApp, csv_text  # noqa: E402
+import bench_discover  # noqa: E402
+from bench_app import COLUMNS, GATE_HELP, BenchApp, csv_text, series_keys  # noqa: E402
 from bench_client import BenchError  # noqa: E402
 from bench_plot import (SampleBuffer, break_gaps, decimate_minmax, nice_range,  # noqa: E402
                         value_digits, window_stats)
@@ -116,6 +118,16 @@ def _label(text: str = "", muted: bool = False, name: str | None = None) -> QtWi
     return lab
 
 
+def _value_text(v) -> str:
+    if isinstance(v, float):
+        return fmt(v, 4)
+    if isinstance(v, (list, tuple)):
+        return ", ".join(_value_text(x) for x in v) or "-"
+    if isinstance(v, dict):
+        return ", ".join(f"{k} {_value_text(x)}" for k, x in v.items()) or "-"
+    return "-" if v is None else str(v)
+
+
 def fmt(v, d: int = 4) -> str:
     return "-" if v is None or (isinstance(v, float) and not math.isfinite(v)) else f"{v:.{d}f}"
 
@@ -131,6 +143,7 @@ class BenchWorker(QtCore.QObject):
     failed = QtCore.Signal(str)
     dac_reply = QtCore.Signal(int, bool, str)
     record_reply = QtCore.Signal(int, dict)
+    wave_started = QtCore.Signal(int, str, dict, int)
 
     def __init__(self, app: BenchApp) -> None:
         super().__init__()
@@ -180,6 +193,16 @@ class BenchWorker(QtCore.QObject):
         status, body = self.app.set_dac(channel, volts, lease_ms if lease_ms > 0 else None)
         self.dac_reply.emit(channel, status == 200 and bool(body.get("ok")),
                             body.get("message") or body.get("error") or f"error {status}")
+        self.state.emit(self.app.state())
+
+    @QtCore.Slot(int, str, dict, int)
+    def set_wave(self, channel: int, shape: str, values: dict, lease_ms: int) -> None:
+        status, body = self.app.set_wave(channel, shape, values, lease_ms if lease_ms > 0 else None)
+        ok = status == 200 and bool(body.get("ok"))
+        self.dac_reply.emit(channel, ok, body.get("message") or body.get("error") or f"error {status}")
+        if ok:
+            self.wave_started.emit(channel, shape, values, self.app.latest.uptime_ms
+                                   if self.app.latest else 0)
         self.state.emit(self.app.state())
 
     @QtCore.Slot(int)
@@ -443,8 +466,13 @@ class FlowGrid(QtWidgets.QWidget):
 
 # ---- DAC panel ------------------------------------------------------------------------------
 
+KNOWN_DAC_KEYS = {"active", "owner", "off_reason", "bench_result", "bench_request_id", "setpoint_v",
+                  "output_v", "readback_v", "code", "owner_name", "off_reason_name"}
+
+
 class DacBox(QtWidgets.QGroupBox):
     set_requested = QtCore.Signal(int, float, int)
+    wave_requested = QtCore.Signal(int, str, dict, int)
     off_requested = QtCore.Signal(int)
 
     def __init__(self, channel: int) -> None:
@@ -469,7 +497,28 @@ class DacBox(QtWidgets.QGroupBox):
             self.kv.addWidget(v, i, 1)
             self.values[k] = v
         lay.addLayout(self.kv)
-        row = QtWidgets.QHBoxLayout()
+        self._extra_keys: tuple = ()
+        # Waveform mode: shown only when the board's INFO offers waveforms.
+        self.mode_row = QtWidgets.QWidget()
+        mr = QtWidgets.QHBoxLayout(self.mode_row)
+        mr.setContentsMargins(0, 4, 0, 0)
+        mr.addWidget(_label("Waveform", muted=True))
+        self.mode = QtWidgets.QComboBox()
+        mr.addWidget(self.mode, 1)
+        lay.addWidget(self.mode_row)
+        self.wave_form = QtWidgets.QWidget()
+        self.wave_layout = QtWidgets.QFormLayout(self.wave_form)
+        self.wave_layout.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.wave_form)
+        self.mode_row.hide()
+        self.wave_form.hide()
+        self.wave_inputs: dict[str, QtWidgets.QWidget] = {}
+        self.info: dict | None = None
+        self._shapes: tuple = ()
+        self.mode.currentIndexChanged.connect(self._mode_changed)
+        self.dc_row = QtWidgets.QWidget()
+        row = QtWidgets.QHBoxLayout(self.dc_row)
+        row.setContentsMargins(0, 0, 0, 0)
         self.volts = QtWidgets.QDoubleSpinBox()
         self.volts.setDecimals(3)
         self.volts.setSingleStep(0.01)
@@ -478,7 +527,7 @@ class DacBox(QtWidgets.QGroupBox):
         self.slider = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal)
         row.addWidget(self.volts)
         row.addWidget(self.slider, 1)
-        lay.addLayout(row)
+        lay.addWidget(self.dc_row)
         row2 = QtWidgets.QHBoxLayout()
         row2.addWidget(_label("lease", muted=True))
         self.lease = QtWidgets.QDoubleSpinBox()
@@ -510,9 +559,61 @@ class DacBox(QtWidgets.QGroupBox):
         self.set_btn.clicked.connect(self._set)
         self.off_btn.clicked.connect(lambda: self.off_requested.emit(self.channel))
 
+    def wave_values(self) -> dict:
+        out = {}
+        for k, w in self.wave_inputs.items():
+            out[k] = w.isChecked() if isinstance(w, QtWidgets.QCheckBox) else w.value()
+        return out
+
     def _set(self) -> None:
-        lease = self.lease.value()
-        self.set_requested.emit(self.channel, float(self.volts.value()), int(round(lease * 1000)))
+        lease = int(round(self.lease.value() * 1000))
+        shape = self.mode.currentData() or "dc"
+        if shape == "dc":
+            self.set_requested.emit(self.channel, float(self.volts.value()), lease)
+        else:
+            self.wave_requested.emit(self.channel, shape, self.wave_values(), lease)
+
+    def set_waveforms(self, info: dict | None) -> None:
+        """Show the mode selector with the shapes the board reports (hidden
+        when it reports none: DC only)."""
+        import bench_waveforms as W  # noqa: PLC0415
+        shapes = tuple(W.supported_shapes(info))
+        self.info = info
+        if shapes == self._shapes:
+            return
+        self._shapes = shapes
+        self.mode.blockSignals(True)
+        self.mode.clear()
+        for sh in shapes:
+            self.mode.addItem(W.SHAPE_LABELS[sh], sh)
+        self.mode.blockSignals(False)
+        self.mode_row.setVisible(bool(shapes))
+        self._mode_changed()
+
+    def _mode_changed(self, *_):
+        import bench_waveforms as W  # noqa: PLC0415
+        shape = self.mode.currentData() or "dc"
+        while self.wave_layout.rowCount():
+            self.wave_layout.removeRow(0)
+        self.wave_inputs = {}
+        self.dc_row.setVisible(shape == "dc")
+        self.wave_form.setVisible(shape != "dc")
+        if shape == "dc":
+            return
+        for f in W.fields_for(shape, self.info):
+            if f.kind == "bool":
+                w = QtWidgets.QCheckBox(f.label)
+                w.setChecked(bool(f.default))
+                self.wave_layout.addRow("", w)
+            else:
+                w = QtWidgets.QDoubleSpinBox() if f.kind == "float" else QtWidgets.QSpinBox()
+                if f.kind == "float":
+                    w.setDecimals(f.decimals)
+                w.setRange(f.lo, f.hi)
+                w.setValue(f.default)
+                w.setToolTip(f"Valid {f.lo:g} to {f.hi:g} {f.unit}".rstrip())
+                self.wave_layout.addRow(_label(f.label, muted=True), w)
+            self.wave_inputs[f.key] = w
 
     def apply_info(self, info: dict) -> None:
         if self.info_seen or not info:
@@ -529,6 +630,25 @@ class DacBox(QtWidgets.QGroupBox):
             f"×{info['dac_gain']:g} (pin {info['dac_pin_min_v']:.3f}–{info['dac_pin_max_v']:.3f} V), "
             f"lease {info['lease_min_ms'] / 1000:g}–{info['lease_max_ms'] / 1000:g} s "
             f"(default {info['lease_default_ms'] / 1000:g} s)")
+
+    def _show_extra(self, extra: dict) -> None:
+        """STATUS fields this UI does not know by name (newer firmware):
+        shown as they come, so nothing the board reports is hidden."""
+        keys = tuple(extra)
+        if keys != self._extra_keys:
+            self._extra_keys = keys
+            for k in keys:
+                if "x:" + k not in self.values:
+                    row = self.kv.rowCount()
+                    self.kv.addWidget(_label(k.replace("_", " "), muted=True), row, 0)
+                    v = _label("-")
+                    v.setWordWrap(True)
+                    self.kv.addWidget(v, row, 1)
+                    self.values["x:" + k] = v
+        for k, v in extra.items():
+            lab = self.values.get("x:" + k)
+            if lab is not None:
+                lab.setText(_value_text(v))
 
     def show_message(self, ok: bool, text: str) -> None:
         self.msg.setText(text)
@@ -558,6 +678,7 @@ class DacBox(QtWidgets.QGroupBox):
             for k, v in vals.items():
                 if self.values[k].text() != v:
                     self.values[k].setText(v)
+            self._show_extra({k: v for k, v in d.items() if k not in KNOWN_DAC_KEYS})
         self.set_btn.setEnabled(gate_ok)
         self.set_btn.setToolTip("" if gate_ok else gate_text)
         self.reason.setText("" if gate_ok else "Set is disabled: " + gate_text)
@@ -571,20 +692,25 @@ class DacBox(QtWidgets.QGroupBox):
 
 class BenchWindow(QtWidgets.QMainWindow):
     request_set = QtCore.Signal(int, float, int)
+    request_wave = QtCore.Signal(int, str, dict, int)
     request_off = QtCore.Signal(int)
     request_record = QtCore.Signal(str)
     request_sim = QtCore.Signal(bool)
-    request_stop = QtCore.Signal()
+    request_connect = QtCore.Signal(str)
+    request_disconnect = QtCore.Signal()
+    connected_ok = QtCore.Signal()
 
-    def __init__(self, app: BenchApp, settings: QtCore.QSettings | None = None,
-                 record_dir: Path | None = None) -> None:
+    def __init__(self, app: BenchApp | None = None, settings: QtCore.QSettings | None = None,
+                 record_dir: Path | None = None, history_s: float = 600.0,
+                 simulate: bool = False) -> None:
         super().__init__()
         self.app = app
+        self.simulate = simulate
         self.settings = settings
         self.record_dir = Path(record_dir or Path.cwd())
         self.setWindowTitle("DAQ Bench")
         self.resize(1500, 950)
-        self.series = app_series(app)
+        self.series = [dict(x) for x in series_keys()]
         self.series_by_key = {s["key"]: s for s in self.series}
         self.order = [s["key"] for s in self.series]
         self.shown = {s["key"] for s in self.series if s["show"]}
@@ -606,9 +732,13 @@ class BenchWindow(QtWidgets.QMainWindow):
         self._fixed: dict[str, list[float]] = {}
         self._load_settings()
 
-        rate = max(1, min(app.rate_hz, P.STREAM_MAX_HZ))
-        self.buffer = SampleBuffer(COLUMNS[2:], int(app.history_s * P.STREAM_MAX_HZ * 1.05) + 64)
-        self.rate_guess = rate
+        history_s = app.history_s if app else history_s
+        self.buffer = SampleBuffer(COLUMNS[2:], int(history_s * P.STREAM_MAX_HZ * 1.05) + 64)
+        self.rate_guess = max(1, min(app.rate_hz, P.STREAM_MAX_HZ)) if app else P.STREAM_MAX_HZ
+        self.connected_port: str | None = None
+        self.waves: dict[int, tuple] = {}  # Channel -> (shape, values, start uptime ms).
+        self.ports: list[bench_discover.PortInfo] = []
+        self._auto_seen: tuple = ()
 
         central = QtWidgets.QWidget()
         outer = QtWidgets.QVBoxLayout(central)
@@ -688,8 +818,18 @@ class BenchWindow(QtWidgets.QMainWindow):
         for p in (self.p_link, self.p_uptime, self.p_frames, self.p_net, self.p_vdda, self.p_temp):
             h.addWidget(p)
         h.addStretch(1)
+        self.port_box = QtWidgets.QComboBox()
+        self.port_box.setMinimumWidth(260)
+        self.port_box.setToolTip("ST-Link virtual COM ports (ST-Links first)")
+        self.rescan_btn = QtWidgets.QPushButton("Rescan")
+        self.rescan_btn.setToolTip("List the serial ports again")
+        self.rescan_btn.clicked.connect(lambda: self.rescan(auto=False))
+        self.connect_btn = QtWidgets.QPushButton("Connect")
+        self.connect_btn.clicked.connect(self._connect_clicked)
+        for wdg in (self.port_box, self.rescan_btn, self.connect_btn):
+            h.addWidget(wdg)
         self.simnet = QtWidgets.QCheckBox("simulate CAN traffic")
-        self.simnet.setVisible(self.app.sim_board is not None)
+        self.simnet.setVisible(self.simulate)
         self.simnet.toggled.connect(lambda on: self.request_sim.emit(on))
         h.addWidget(self.simnet)
         self.rec_btn = QtWidgets.QPushButton("Record CSV")
@@ -786,6 +926,11 @@ class BenchWindow(QtWidgets.QMainWindow):
         page = QtWidgets.QWidget()
         v = QtWidgets.QVBoxLayout(page)
         v.setContentsMargins(0, 8, 0, 0)
+        v.addWidget(_label("Board status (every STATUS field the board reports)", muted=True))
+        self.status_table = QtWidgets.QTableWidget(0, 2)
+        self.status_table.setHorizontalHeaderLabels(["Field", "Value"])
+        self.status_table.setMaximumHeight(200)
+        v.addWidget(self.status_table, 2)
         v.addWidget(_label("MCP3564R channels", muted=True))
         self.mcp_table = QtWidgets.QTableWidget(0, 9)
         self.mcp_table.setHorizontalHeaderLabels(["Ch", "Input", "State", "Age ms", "Code", "Pin V",
@@ -795,7 +940,7 @@ class BenchWindow(QtWidgets.QMainWindow):
         self.an_table = QtWidgets.QTableWidget(0, 3)
         self.an_table.setHorizontalHeaderLabels(["Value", "Reading", "Unit"])
         v.addWidget(self.an_table, 4)
-        for t in (self.mcp_table, self.an_table):
+        for t in (self.mcp_table, self.an_table, self.status_table):
             t.verticalHeader().setVisible(False)
             t.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
             t.horizontalHeader().setStretchLastSection(True)
@@ -819,6 +964,8 @@ class BenchWindow(QtWidgets.QMainWindow):
         for c in range(P.DAC_CHANNELS):
             box = DacBox(c)
             box.set_requested.connect(self.request_set)
+            box.set_requested.connect(lambda c, *_: self.waves.pop(c, None))
+            box.wave_requested.connect(self.request_wave)
             box.off_requested.connect(self.request_off)
             self.dac_boxes.append(box)
             v.addWidget(box)
@@ -934,8 +1081,89 @@ class BenchWindow(QtWidgets.QMainWindow):
     def export_rows(self) -> list[dict]:
         """The rows the charts show now: the selected window ending at the
         newest sample (or at the paused moment), after the last Clear."""
+        if self.app is None:
+            return []
         end = None if self.paused_end is None else int(self.paused_end)
         return self.app.export_rows(self.window_s, end, self.clear_after_n)
+
+    # -- port picker ---------------------------------------------------------------------------
+    def rescan(self, auto: bool = True, comports=None) -> None:
+        """Refill the port list. With `auto` and nothing connected, connect
+        when exactly one ST-Link is present and the set of ST-Links changed
+        since the last try (so a failing port is not retried in a loop)."""
+        if self.simulate:
+            self.port_box.clear()
+            self.port_box.addItem("Simulator", "simulator")
+            self.rescan_btn.setEnabled(False)
+            return
+        try:
+            self.ports = bench_discover.list_all(comports)
+        except RuntimeError as e:  # pyserial missing.
+            self.ports = []
+            self.p_link.setToolTip(str(e))
+        current = self.connected_port or self.port_box.currentData()
+        links = bench_discover.stlinks(self.ports)
+        others = [p for p in self.ports if not p.is_stlink]
+        self.port_box.blockSignals(True)
+        self.port_box.clear()
+        for p in links:
+            self.port_box.addItem(p.label(), p.device)
+        for p in others:
+            self.port_box.addItem(f"{p.label()}  (not an ST-Link)", p.device)
+        if not self.ports:
+            self.port_box.addItem("no serial ports found", None)
+        i = self.port_box.findData(current) if current else -1
+        self.port_box.setCurrentIndex(i if i >= 0 else 0)
+        self.port_box.blockSignals(False)
+        seen = tuple(p.device for p in links)
+        if auto and self.connected_port is None and len(links) == 1 and seen != self._auto_seen:
+            self._auto_seen = seen
+            self.request_connect.emit(links[0].device)
+        elif auto and not links:
+            self._auto_seen = ()
+
+    def port_info(self, device: str) -> bench_discover.PortInfo:
+        for p in self.ports:
+            if p.device == device:
+                return p
+        return bench_discover.PortInfo(device)
+
+    def _connect_clicked(self) -> None:
+        if self.connected_port is not None:
+            self.request_disconnect.emit()
+            return
+        dev = self.port_box.currentData()
+        if dev:
+            self.request_connect.emit(dev)
+
+    def set_app(self, app: BenchApp | None, port: str | None, note: str = "") -> None:
+        """Attach a new session (or none): the charts start empty."""
+        self.app = app
+        self.connected_port = port if app is not None else None
+        self.buffer.clear()
+        self.last_n = self.clear_after_n = 0
+        self.paused_end = None
+        self.waves.clear()
+        self.pause_btn.setChecked(False)
+        self.pause_btn.setText("Pause")
+        self.state = None
+        self.connect_btn.setText("Disconnect" if app is not None else "Connect")
+        self.port_box.setEnabled(app is None and not self.simulate)
+        if app is None:
+            self.p_link.setText("disconnected")
+            self.p_link.setToolTip(note)
+            _restyle(self.p_link, tone="bad" if note else "")
+            self.gate.setText(note or "Not connected. Pick the ST-Link port and press Connect.")
+            _restyle(self.gate, tone="bad")
+            for box in self.dac_boxes:
+                box.set_btn.setEnabled(False)
+                box.off_btn.setEnabled(False)
+        else:
+            for box in self.dac_boxes:
+                box.off_btn.setEnabled(True)
+            self.p_link.setText(port or "connecting")
+            _restyle(self.p_link, tone="")
+        self._mark_dirty()
 
     def export_csv(self, path: Path) -> int:
         rows = self.export_rows()
@@ -949,7 +1177,8 @@ class BenchWindow(QtWidgets.QMainWindow):
         if path:
             try:
                 n = self.export_csv(Path(path))
-                self.app.client.event("export", f"{n} rows ({self.window_s} s window) to {path}")
+                if self.app is not None:
+                    self.app.client.event("export", f"{n} rows ({self.window_s} s window) to {path}")
             except OSError as e:
                 QtWidgets.QMessageBox.warning(self, "Export failed", str(e))
 
@@ -967,6 +1196,8 @@ class BenchWindow(QtWidgets.QMainWindow):
 
     @QtCore.Slot(str)
     def on_failed(self, text: str) -> None:
+        if self.app is None:
+            return
         self.p_link.setText("link error")
         self.p_link.setToolTip(text)
         _restyle(self.p_link, tone="bad")
@@ -974,6 +1205,8 @@ class BenchWindow(QtWidgets.QMainWindow):
     # -- data ------------------------------------------------------------------------------------
     @QtCore.Slot(list)
     def on_rows(self, rows: list) -> None:
+        if self.app is None:
+            return  # Queued from a session that was just closed.
         if rows and rows[0]["n"] <= self.last_n and rows[0]["n"] == 1:
             self.buffer.clear()  # The tool's own history restarted.
         rows = [r for r in rows if r["n"] > self.clear_after_n]
@@ -983,13 +1216,41 @@ class BenchWindow(QtWidgets.QMainWindow):
         if self.paused_end is None:
             self.dirty = True
 
+    @QtCore.Slot(int, str, dict, int)
+    def on_wave_started(self, channel: int, shape: str, values: dict, uptime_ms: int) -> None:
+        self.waves[channel] = (shape, dict(values), uptime_ms)
+        self._mark_dirty()
+
+    def _wave_xy(self, channel: int, t_end: float, buckets: int):
+        """The commanded waveform over the visible window (x in s before
+        t_end), or None. Faster than the chart can show: its envelope."""
+        import bench_waveforms as W  # noqa: PLC0415
+        shape, values, t0 = self.waves[channel]
+        start = max(t0, t_end - self.window_s * 1000.0)
+        if start >= t_end:
+            return None
+        n = max(2, 2 * buckets)
+        ts = np.linspace(start, t_end, n)
+        f = float(values.get("frequency_hz", 0.0)) if shape not in ("staircase", "dc") else 0.0
+        if f * self.window_s > buckets / 2:
+            off, amp = values.get("offset_v", 0.0), values.get("amplitude_v", 0.0)
+            xs = np.array([start, t_end, np.nan, start, t_end])
+            ys = np.array([off + amp, off + amp, np.nan, off - amp, off - amp])
+            return (xs - t_end) / 1000.0, ys
+        ys = np.array(W.commanded(shape, values, [(t - t0) / 1000.0 for t in ts]))
+        return (ts - t_end) / 1000.0, ys
+
     @QtCore.Slot(dict)
     def on_state(self, s: dict) -> None:
+        if self.app is None:
+            return
         self.state = s
         self._render_state(s)
 
     def _render_state(self, s: dict) -> None:
         st, info, sm = s.get("status"), s.get("info"), s.get("sample")
+        if info and not s.get("error"):
+            self.connected_ok.emit()
         if s.get("error"):
             self.p_link.setText("link error")
             self.p_link.setToolTip(s["error"])
@@ -1008,6 +1269,11 @@ class BenchWindow(QtWidgets.QMainWindow):
             _restyle(self.p_net, tone="warn" if st["network_up"] else "ok")
             gate_text = st.get("bench_gate_help") or GATE_HELP.get(st["bench_gate"], "")
             gate_ok = st["bench_gate"] == 0
+            for c, d in enumerate(st["dac"]):
+                # Off in a STATUS taken after the waveform started: it ended.
+                if not d["active"] and c in self.waves and st["uptime_ms"] > self.waves[c][2] + 100:
+                    self.waves.pop(c, None)
+            self._render_board_status(st)
         if info and not info["dac_control"]:
             gate_ok, gate_text = False, ("This firmware build cannot drive the DAC from the bench "
                                          "(dac_control = 0).")
@@ -1021,8 +1287,9 @@ class BenchWindow(QtWidgets.QMainWindow):
         for box in self.dac_boxes:
             if info:
                 box.apply_info(info)
+                box.set_waveforms(info)
             box.update_state(s, gate_ok, gate_text)
-        if self.simnet.isVisible() != bool(s["simulated"]):
+        if self.simnet.isVisible() != bool(s["simulated"]) and self.isVisible():
             self.simnet.setVisible(bool(s["simulated"]))
         self.simnet.blockSignals(True)
         self.simnet.setChecked(bool(s.get("sim_network_up")))
@@ -1046,6 +1313,20 @@ class BenchWindow(QtWidgets.QMainWindow):
                 if e["kind"] in ("refused", "error"):
                     it.setForeground(QtGui.QColor(BAD_FG))
                 self.events.addItem(it)
+
+    def _render_board_status(self, st: dict) -> None:
+        if self.tabs.currentIndex() != 1:
+            return
+        rows = [(k, _value_text(v)) for k, v in st.items() if k != "dac"]
+        t = self.status_table
+        t.setRowCount(len(rows))
+        for i, (k, v) in enumerate(rows):
+            for j, c in enumerate((k.replace("_", " "), v)):
+                it = t.item(i, j)
+                if it is None:
+                    t.setItem(i, j, QtWidgets.QTableWidgetItem(c))
+                elif it.text() != c:
+                    it.setText(c)
 
     def _render_tables(self, sm: dict) -> None:
         if self.tabs.currentIndex() != 1:
@@ -1130,7 +1411,16 @@ class BenchWindow(QtWidgets.QMainWindow):
             st = window_stats(raw)
             lo, hi = (st[0], st[1]) if st else (math.nan, math.nan)
             sp_key = card.series.get("setpoint")
-            if card.setpoint is not None and sp_key:
+            ch = int(k[3]) if k.startswith("dac") and k[3:4].isdigit() else None
+            if card.setpoint is not None and ch in self.waves:
+                wxy = self._wave_xy(ch, t_end, buckets)
+                card.setpoint.setData(*(wxy or ([], [])), connect="finite")
+                if wxy is not None:
+                    fin = wxy[1][np.isfinite(wxy[1])]
+                    if len(fin):
+                        lo = float(fin.min()) if not math.isfinite(lo) else min(lo, float(fin.min()))
+                        hi = float(fin.max()) if not math.isfinite(hi) else max(hi, float(fin.max()))
+            elif card.setpoint is not None and sp_key:
                 sx, sy, sraw = self._series_xy(sp_key, sl, t_end, buckets)
                 card.setpoint.setData(sx, sy, connect="finite")
                 sst = window_stats(sraw)
@@ -1194,46 +1484,91 @@ class BenchWindow(QtWidgets.QMainWindow):
         super().closeEvent(e)
 
 
-def app_series(app: BenchApp) -> list[dict]:
-    return [dict(s) for s in app.state()["series"]]
-
-
 class BenchSession:
-    """The worker thread plus the window, wired together. `close()` stops
-    the worker and turns every held output off (BenchApp.close)."""
+    """The window plus, while connected, a BenchApp and its worker thread.
+    Switching ports (or closing) stops the worker and turns every held
+    output off (BenchApp.close) before anything else happens."""
 
-    def __init__(self, app: BenchApp, settings: QtCore.QSettings | None = None,
-                 record_dir: Path | None = None) -> None:
+    def __init__(self, make_app=None, settings: QtCore.QSettings | None = None,
+                 record_dir: Path | None = None, history_s: float = 600.0,
+                 simulate: bool = False) -> None:
+        self.make_app = make_app
+        self.app: BenchApp | None = None
+        self.thread: QtCore.QThread | None = None
+        self.worker: BenchWorker | None = None
+        self.remembered = False
+        self.window = BenchWindow(None, settings, record_dir, history_s, simulate)
+        self.window.request_connect.connect(self.connect_port)
+        self.window.request_disconnect.connect(lambda: self.disconnect("Disconnected."))
+        self.window.connected_ok.connect(self._remember)
+        self.closed = False
+        self._links = []
+
+    def connect_port(self, port: str) -> None:
+        self.disconnect()
+        try:
+            app = self.make_app(port)
+        except (OSError, RuntimeError) as e:
+            self.window.set_app(None, None, f"Cannot open {port}: {e}")
+            return
+        self.connect_app(app, port)
+
+    def connect_app(self, app: BenchApp, port: str | None = None) -> None:
+        self.disconnect()
         self.app = app
+        self.remembered = False
         self.thread = QtCore.QThread()
         self.thread.setObjectName("bench-io")
         self.worker = BenchWorker(app)
         self.worker.moveToThread(self.thread)
-        self.window = BenchWindow(app, settings, record_dir)
         w, k = self.window, self.worker
-        k.rows.connect(w.on_rows)
-        k.state.connect(w.on_state)
-        k.failed.connect(w.on_failed)
-        k.dac_reply.connect(w.on_dac_reply)
-        k.record_reply.connect(w.on_record_reply)
-        w.request_set.connect(k.set_dac)
-        w.request_off.connect(k.dac_off)
-        w.request_record.connect(k.record)
-        w.request_sim.connect(k.sim_network)
+        self._links = [(k.rows, w.on_rows), (k.state, w.on_state), (k.failed, w.on_failed),
+                       (k.dac_reply, w.on_dac_reply), (k.record_reply, w.on_record_reply),
+                       (k.wave_started, w.on_wave_started), (w.request_wave, k.set_wave),
+                       (w.request_set, k.set_dac), (w.request_off, k.dac_off),
+                       (w.request_record, k.record), (w.request_sim, k.sim_network)]
+        for sig, slot in self._links:
+            sig.connect(slot)
         self.thread.started.connect(k.run)
-        self.closed = False
-
-    def start(self) -> None:
+        w.set_app(app, port or app.port_name)
         self.thread.start()
+
+    def _remember(self) -> None:
+        w = self.window
+        if not self.remembered and self.app is not None and self.app.sim_board is None \
+                and w.connected_port:
+            self.remembered = True
+            bench_discover.remember(w.port_info(w.connected_port))
+
+    def disconnect(self, note: str = "") -> None:
+        if self.app is None:
+            return
+        for sig, slot in self._links:
+            try:
+                sig.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+        self._links = []
+        self.worker.stopping = True
+        self.thread.quit()
+        self.thread.wait(5000)
+        app, self.app = self.app, None
+        app.close()  # Outputs off; the I/O thread has stopped, so no race.
+        try:
+            app.client.t.close()
+        except OSError:
+            pass
+        self.window.set_app(None, None, note)
+
+    # Older name kept for callers that start a session on one app.
+    def start(self) -> None:
+        pass
 
     def close(self) -> None:
         if self.closed:
             return
         self.closed = True
-        self.worker.stopping = True
-        self.thread.quit()
-        self.thread.wait(5000)
-        self.app.close()  # Outputs off; the I/O thread has stopped, so no race.
+        self.disconnect()
 
 
 def settings_store() -> QtCore.QSettings:
@@ -1243,12 +1578,24 @@ def settings_store() -> QtCore.QSettings:
     return QtCore.QSettings("UB-SEDS", "DAQ Bench")
 
 
-def run_gui(app: BenchApp, record_dir: Path | None = None, out=None) -> int:
+def run_gui(make_app, port: str | None = None, note: str = "", simulate: bool = False,
+            record_dir: Path | None = None, history_s: float = 600.0, out=None) -> int:
+    """Open the window; connect to `port` ("simulator" for the model) when
+    given, else wait for the user (or a single ST-Link appearing)."""
     qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication(["daq_bench"])
     qapp.setApplicationName("DAQ Bench")
     qapp.setStyleSheet(STYLE)
     pg.setConfigOptions(antialias=True, foreground=MUTED)
-    session = BenchSession(app, settings_store(), record_dir)
+    session = BenchSession(make_app, settings_store(), record_dir, history_s, simulate)
+    session.window.rescan(auto=False)
+    if port:
+        session.connect_port(port)
+    else:
+        session.window.set_app(None, None, note)
+    scan = QtCore.QTimer()
+    scan.timeout.connect(lambda: session.app is None and session.window.rescan(auto=True))
+    if not simulate:
+        scan.start(2000)  # Plug an ST-Link in and it connects.
     # Ctrl-C / SIGTERM close the window (outputs off). Python only runs signal
     # handlers between bytecodes, so a timer wakes the interpreter.
     prev = {}
@@ -1260,7 +1607,6 @@ def run_gui(app: BenchApp, record_dir: Path | None = None, out=None) -> int:
     wake.start(200)
     qapp.aboutToQuit.connect(session.close)
     try:
-        session.start()
         session.window.show()
         if out is not None:
             print("DAQ bench desktop UI running (close the window or Ctrl-C to stop; DAC outputs "

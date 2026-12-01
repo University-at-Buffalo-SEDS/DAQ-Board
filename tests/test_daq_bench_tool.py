@@ -26,6 +26,8 @@ from bench_client import BenchClient, BenchError  # noqa: E402
 from bench_sim import SimBoard, SimulatorTransport  # noqa: E402
 from bench_transport import LoopbackTransport  # noqa: E402
 import bench_app  # noqa: E402
+import bench_discover as D  # noqa: E402
+import bench_waveforms as W  # noqa: E402
 import bench_web  # noqa: E402
 import venv_bootstrap  # noqa: E402
 import daq_bench  # noqa: E402
@@ -406,15 +408,15 @@ class CliTests(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertEqual(len(path.read_text().splitlines()), 4)  # Not overwritten.
 
-    def test_port_required_and_list_ports_message(self):
-        old, sys.stderr = sys.stderr, io.StringIO()
+    def test_a_command_is_required(self):
+        old = sys.stderr
+        sys.stderr = io.StringIO()
         try:
             with self.assertRaises(SystemExit):
-                daq_bench.parse_args(["info"])
-            self.assertIn("--port is required", sys.stderr.getvalue())
+                daq_bench.parse_args([])
+            self.assertIn("a command is required", sys.stderr.getvalue())
         finally:
             sys.stderr = old
-
 
 class AppTests(unittest.TestCase):
     """bench_app: rows, series, CSV export of a window, without a UI."""
@@ -515,18 +517,299 @@ class AppTests(unittest.TestCase):
             self.assertEqual((Path(d) / "r.csv").read_text().splitlines()[0], lines[0])
 
 
-class VenvBootstrapTests(unittest.TestCase):
-    def test_opt_outs(self):
-        self.assertTrue(venv_bootstrap.wants_venv(["ui"], environ={}))
-        self.assertFalse(venv_bootstrap.wants_venv(["--no-venv", "ui"], environ={}))
-        self.assertFalse(venv_bootstrap.wants_venv(["ui"], environ={"DAQ_BENCH_NO_VENV": "1"}))
-        self.assertFalse(venv_bootstrap.wants_venv(["ui"], environ={"DAQ_BENCH_IN_VENV": "1"}))
+def port(dev, vid=None, pid=None, sn=None, product=None, desc="", maker=None):
+    return D.PortInfo(dev, desc, vid, pid, sn, maker, product)
 
-    def test_requirements_are_pinned_and_hashed(self):
-        req = venv_bootstrap.REQUIREMENTS
-        self.assertEqual(req, TOOL / "requirements.txt")
+
+V3 = dict(vid=0x0483, pid=0x374E, product="STLINK-V3", maker="STMicroelectronics")
+
+
+class DiscoveryTests(unittest.TestCase):
+    """ST-Link discovery on fake list_ports data (no serial port is opened)."""
+
+    def test_recognises_stlinks_only(self):
+        yes = [port("/dev/ttyACM0", **V3),
+               port("COM5", 0x0483, 0x3754),                             # V3 without MSD.
+               port("/dev/cu.usbmodem1", 0x0483, 0x9999, product="STLINK-V3PWR"),
+               port("COM7", desc="STMicroelectronics STLink Virtual COM Port (COM7)")]
+        no = [port("/dev/ttyUSB0", 0x10C4, 0xEA60, product="CP2102 USB to UART"),
+              port("/dev/ttyACM1", 0x2E8A, 0x000A, product="Pico"),
+              port("/dev/ttyS0", desc="ttyS0"),
+              port("/dev/ttyACM2", 0x1234, 0x5678, product="ST-LINK clone by someone else")]
+        self.assertTrue(all(p.is_stlink for p in yes))
+        self.assertFalse(any(p.is_stlink for p in no))
+
+    def test_none(self):
+        for plat, hint in (("linux", "dialout"), ("darwin", "cu.usbmodem"), ("win32", "STSW-LINK009")):
+            with self.assertRaises(D.DiscoveryError) as cm:
+                D.choose([port("/dev/ttyUSB0", 0x10C4, 0xEA60)], platform=plat)
+            msg = str(cm.exception)
+            self.assertIn("No ST-Link", msg)
+            self.assertIn(hint, msg)
+            self.assertIn("/dev/ttyUSB0", msg)  # Lists what is there.
+            self.assertIn("STDC14", msg)
+        with self.assertRaises(D.DiscoveryError):
+            D.choose([])
+
+    def test_one(self):
+        ports = [port("/dev/ttyUSB0", 0x10C4, 0xEA60), port("/dev/ttyACM3", sn="0042", **V3)]
+        c = D.choose(ports, probe=lambda d: self.fail("one ST-Link is not probed"))
+        self.assertEqual(c.port.device, "/dev/ttyACM3")
+        self.assertIn("only ST-Link", c.reason)
+
+    def test_many(self):
+        ports = [port("/dev/ttyACM0", sn="AAA1", **V3), port("/dev/ttyACM1", sn="BBB2", **V3)]
+        # --serial (exact, prefix, or the device name).
+        self.assertEqual(D.choose(ports, serial="BBB2").port.device, "/dev/ttyACM1")
+        self.assertEqual(D.choose(ports, serial="aaa").port.device, "/dev/ttyACM0")
+        self.assertEqual(D.choose(ports, serial="/dev/ttyACM1").port.device, "/dev/ttyACM1")
+        with self.assertRaises(D.DiscoveryError) as cm:
+            D.choose(ports, serial="ZZZ")
+        self.assertIn("AAA1", str(cm.exception))
+        # The only one that answers as a DAQ; a probe that raises is "no".
+        def probe(dev):
+            if dev == "/dev/ttyACM0":
+                raise OSError("busy")
+            return True
+        c = D.choose(ports, probe=probe)
+        self.assertEqual(c.port.device, "/dev/ttyACM1")
+        self.assertIn("answers as a DAQ", c.reason)
+        # Both (or neither) answer: the remembered one, else ask, else fail with a list.
+        both = lambda d: True  # noqa: E731
+        c = D.choose(ports, probe=both, remembered={"device": "/dev/ttyACM9", "serial_number": "BBB2"})
+        self.assertEqual(c.port.device, "/dev/ttyACM1")  # Same probe, new device name.
+        c = D.choose(ports, probe=lambda d: False, ask=lambda cands: cands[0])
+        self.assertEqual((c.port.device, c.reason), ("/dev/ttyACM0", "chosen"))
+        with self.assertRaises(D.DiscoveryError) as cm:
+            D.choose(ports, probe=both, ask=None)
+        self.assertIn("--serial", str(cm.exception))
+        self.assertIn("/dev/ttyACM1", str(cm.exception))
+
+    def test_terminal_prompt(self):
+        cands = [port("/dev/ttyACM0", sn="A", **V3), port("/dev/ttyACM1", sn="B", **V3)]
+
+        class Tty(io.StringIO):
+            def isatty(self):
+                return True
+        self.assertEqual(D.ask_terminal(cands, Tty("x\n9\n2\n"), io.StringIO()).device, "/dev/ttyACM1")
+        self.assertIsNone(D.ask_terminal(cands, io.StringIO("1\n"), io.StringIO()))  # Not a terminal.
+
+    def test_from_pyserial_and_remembered_port(self):
+        from types import SimpleNamespace
+        fake = [SimpleNamespace(device="COM9", description="STLink Virtual COM Port", vid=0x0483,
+                                pid=0x374E, serial_number="SN9", manufacturer="STMicroelectronics",
+                                product=None),
+                SimpleNamespace(device="COM1", description="Communications Port", vid=None, pid=None,
+                                serial_number=None, manufacturer=None, product=None)]
+        ports = D.list_all(lambda: fake)
+        self.assertEqual([p.device for p in ports], ["COM1", "COM9"])
+        self.assertEqual(D.stlinks(ports)[0].serial_number, "SN9")
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / "sub" / "config.json"
+            self.assertIsNone(D.load_remembered(cfg))
+            D.remember(ports[1], cfg)
+            self.assertEqual(D.load_remembered(cfg), {"device": "COM9", "serial_number": "SN9",
+                                                      "product": None})
+            cfg.write_text("not json")
+            self.assertIsNone(D.load_remembered(cfg))
+
+    def test_config_locations(self):
+        self.assertEqual(D.config_path({"DAQ_BENCH_CONFIG": "/x/c.json"}), Path("/x/c.json"))
+        self.assertEqual(D.config_path({"HOME": "/h"}, "linux"), Path("/h/.config/daq_bench/config.json"))
+        self.assertEqual(D.config_path({"HOME": "/h", "XDG_CONFIG_HOME": "/xdg"}, "linux"),
+                         Path("/xdg/daq_bench/config.json"))
+        self.assertEqual(D.config_path({"HOME": "/h"}, "darwin"),
+                         Path("/h/Library/Application Support/daq_bench/config.json"))
+        self.assertEqual(D.config_path({"USERPROFILE": "C:/u", "APPDATA": "C:/u/AppData/Roaming"}, "win32"),
+                         Path("C:/u/AppData/Roaming/daq_bench/config.json"))
+
+    def test_cli_resolves_the_port(self):
+        args = daq_bench.parse_args(["info"])  # --port is optional now.
+        self.assertIsNone(args.port)
+        old = D.discover
+        try:
+            D.discover = lambda serial, interactive: D.Choice(port("/dev/ttyACM5", sn="Q", **V3), "only")
+            err = io.StringIO()
+            daq_bench.resolve_port(args, err)
+            self.assertEqual(args.port, "/dev/ttyACM5")
+            self.assertIn("using /dev/ttyACM5", err.getvalue())
+
+            def none(serial, interactive):
+                raise D.DiscoveryError("No ST-Link virtual COM port found.")
+            D.discover = none
+            old_err, sys.stderr = sys.stderr, io.StringIO()
+            try:
+                rc = daq_bench.run(["--no-venv", "info"], out=io.StringIO())
+                self.assertEqual(rc, 1)
+                self.assertIn("No ST-Link", sys.stderr.getvalue())
+            finally:
+                sys.stderr = old_err
+        finally:
+            D.discover = old
+
+
+class WaveformTests(unittest.TestCase):
+    """Waveform modes built from what INFO reports (bench_waveforms)."""
+    INFO = {"dac_min_v": 0.1, "dac_max_v": 2.0}
+
+    def test_capability_forms(self):
+        self.assertEqual(W.supported_shapes(self.INFO), [])
+        self.assertEqual(W.supported_shapes({**self.INFO, "waveforms": ["dc"]}), [])
+        self.assertEqual(W.supported_shapes({**self.INFO, "waveforms": ["triangle", "sine"]}),
+                         ["dc", "sine", "triangle"])  # Ground-station order, DC first.
+        self.assertEqual(W.supported_shapes({**self.INFO, "waveforms": [2, 1, 8, 99, True]}),
+                         ["dc", "sine", "square"])  # Firmware ids; uploads and junk ignored.
+        self.assertEqual(W.supported_shapes({**self.INFO, "waveforms": [{"name": "chirp"}, {"id": 4}]}),
+                         ["dc", "staircase", "chirp"])
+
+    def test_fields_match_the_ground_station(self):
+        labels = lambda sh: [f.label for f in W.fields_for(sh, self.INFO)]  # noqa: E731
+        self.assertEqual(labels("dc"), ["Level (V)"])
+        self.assertEqual(labels("square"), ["Offset / centre (V)", "Amplitude, peak (V)", "Frequency (Hz)",
+                                            "Start phase (°)", "Duty, high (%)"])
+        self.assertEqual(labels("staircase"), ["Offset / centre (V)", "Amplitude, peak (V)",
+                                               "Steps (2–256)", "Dwell per step (ms)"])
+        self.assertEqual(labels("chirp"), ["Offset / centre (V)", "Amplitude, peak (V)",
+                                           "Start frequency (Hz)", "Start phase (°)",
+                                           "Stop frequency (Hz)", "Sweep time (s)", "Logarithmic sweep"])
+        self.assertEqual(labels("noise")[2], "Sample rate (S/s)")
+        self.assertIn("Ramp down", labels("sawtooth"))
+        f = {x.key: x for x in W.fields_for("sine", self.INFO)}
+        self.assertEqual((f["frequency_hz"].lo, f["frequency_hz"].hi), (0.01, 10_000.0))
+        self.assertEqual((f["offset_v"].lo, f["offset_v"].hi), (0.1, 2.0))  # INFO's connector window.
+
+    def test_board_limits_narrow_the_fields(self):
+        info = {**self.INFO, "waveforms": [{"name": "sine", "limits": {"frequency_hz": [0.1, 500]}}],
+                "wave_limits": {"amplitude_v": [0, 0.5]}}
+        f = {x.key: x for x in W.fields_for("sine", info)}
+        self.assertEqual((f["frequency_hz"].lo, f["frequency_hz"].hi), (0.1, 500.0))
+        self.assertEqual(f["amplitude_v"].hi, 0.5)
+
+    def test_validation(self):
+        info = {**self.INFO, "waveforms": ["sine", "square"]}
+        ok = {"offset_v": 1.0, "amplitude_v": 0.5, "frequency_hz": 10.0, "phase_deg": 0.0}
+        self.assertEqual(W.validate("sine", ok, info), [])
+        self.assertIn("outside the board's", W.validate("sine", {**ok, "amplitude_v": 0.95}, info)[0])
+        self.assertIn("Frequency (Hz)", W.validate("sine", {**ok, "frequency_hz": 20_000.0}, info)[0])
+        self.assertIn("not a number", W.validate("sine", {**ok, "offset_v": math.nan}, info)[0])
+        self.assertIn("does not offer", W.validate("chirp", ok, info)[0])
+
+    def test_commanded_waveform(self):
+        v = {"offset_v": 1.0, "amplitude_v": 0.5, "frequency_hz": 1.0, "phase_deg": 0.0, "duty_pct": 25.0}
+        sine = W.commanded("sine", v, [0.0, 0.25, 0.5, 0.75])
+        for got, want in zip(sine, (1.0, 1.5, 1.0, 0.5)):
+            self.assertAlmostEqual(got, want, places=9)
+        self.assertEqual(W.commanded("square", v, [0.1, 0.3]), [1.5, 0.5])
+        self.assertEqual(W.commanded("triangle", v, [0.0, 0.25, 0.5]), [0.5, 1.0, 1.5])
+        st = W.commanded("staircase", {"offset_v": 1.0, "amplitude_v": 0.5, "steps": 3, "dwell_ms": 100},
+                         [0.05, 0.15, 0.25, 0.35])
+        self.assertEqual(st, [0.5, 1.0, 1.5, 0.5])
+        self.assertEqual(W.commanded("dc", {"offset_v": 1.2}, [0, 1]), [1.2, 1.2])
+        noise = W.commanded("noise", v, [i / 10 for i in range(50)])
+        self.assertTrue(all(0.5 <= x <= 1.5 for x in noise))
+
+    def test_app_checks_and_stubs_waveform_requests(self):
+        client, board, clock = sim()
+        app = bench_app.BenchApp(client, sim_board=board)
+        client.hello()
+        code, body = app.set_wave(0, "sine", {"offset_v": 1.0, "amplitude_v": 0.2, "frequency_hz": 5.0})
+        self.assertEqual(code, 400)  # This board reports no waveform support.
+        self.assertIn("not sent", body["error"])
+        self.assertFalse(board.dac[0].active)
+        code, body = app.set_wave(0, "dc", {"offset_v": 1.0})  # DC goes the usual way.
+        self.assertEqual(code, 200, body)
+        self.assertTrue(board.dac[0].active)
+        client.close()
+
+
+class VenvBootstrapTests(unittest.TestCase):
+    """The repository venv bootstrap, with fake commands (nothing installed)."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.dir.name)
+        self.venv = self.root / ".venv"
+        self.req = self.root / "requirements.txt"
+        self.req.write_text("pyserial==3.5\n")
+        self.env = {"DAQ_BENCH_VENV": str(self.venv)}
+        self.calls = []
+        self.fail_on = set()
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def plan(self, argv=(), uv="uv", prefix="/usr", env=None):
+        return venv_bootstrap.plan(list(argv), env=self.env if env is None else env,
+                                   which=lambda name: uv, requirements=self.req, prefix=prefix)
+
+    def run_cmd(self, cmd, check):
+        self.calls.append(cmd)
+        key = " ".join(cmd[:3]) + (" --no-cache" if "--no-cache" in cmd else "")
+        if any(f in key for f in self.fail_on):
+            raise venv_bootstrap.subprocess.CalledProcessError(2, cmd)
+        if "venv" in cmd[:3] or cmd[1:3] == ["-m", "venv"]:
+            py = venv_bootstrap.venv_python(self.venv)
+            py.parent.mkdir(parents=True, exist_ok=True)
+            py.write_text("")
+            (self.venv / "pyvenv.cfg").write_text("home = x\n")
+
+    def execute(self, plan):
+        execs = []
+        with contextlib.redirect_stderr(io.StringIO()):
+            venv_bootstrap.execute(plan, Path("daq_bench.py"), ["ui"], run=self.run_cmd,
+                                   execv=lambda *a: execs.append(a), requirements=self.req)
+        return execs
+
+    def test_venv_is_the_repository_one_by_default(self):
+        self.assertEqual(venv_bootstrap.venv_dir({}), ROOT / ".venv")
+        self.assertEqual(venv_bootstrap.REQUIREMENTS, TOOL / "requirements.txt")
+
+    def test_opt_outs_and_no_loop(self):
+        self.assertEqual(self.plan(["--no-venv", "ui"]).actions, ())
+        self.assertEqual(self.plan(env={**self.env, "DAQ_BENCH_NO_VENV": "1"}).actions, ())
+        self.assertEqual(self.plan(env={**self.env, "DAQ_BENCH_IN_VENV": "1"}).actions, ())
+        self.assertEqual(self.plan().actions, ("create", "install", "reexec"))
+
+    def test_first_run_then_up_to_date_then_requirements_change(self):
+        execs = self.execute(self.plan())
+        self.assertEqual([c[:3] for c in self.calls], [["uv", "venv", "--quiet"], ["uv", "pip", "install"]])
+        self.assertEqual(len(execs), 1)
+        self.assertEqual(execs[0][2]["DAQ_BENCH_IN_VENV"], "1")
+        self.assertEqual(self.plan().actions, ("reexec",))
+        self.assertEqual(self.plan(prefix=str(self.venv)).actions, ())  # Inside, nothing to do.
+        self.req.write_text("pyserial==3.5\nnumpy==2.5.5\n")
+        self.assertEqual(self.plan(prefix=str(self.venv)).actions, ("install",))
+
+    def test_uv_failures_fall_back(self):
+        self.fail_on = {"uv venv", "uv pip install"}  # Both uv installs fail (cache unwritable).
+        self.execute(self.plan())
+        cmds = [" ".join(c[1:3]) if c[0] != "uv" else " ".join(c[:3]) for c in self.calls]
+        self.assertEqual(cmds[0], "uv venv --quiet")
+        self.assertEqual(cmds[1], "-m venv")
+        self.assertEqual(cmds[2], "uv pip install")
+        self.assertIn("--no-cache", self.calls[3])
+        self.assertEqual(cmds[4:], ["-m ensurepip", "-m pip"])
+        self.assertTrue((self.venv / venv_bootstrap.STAMP_NAME).exists())
+
+    def test_without_uv_and_total_failure(self):
+        self.execute(self.plan(uv=None))
+        self.assertEqual([c[1:3] for c in self.calls], [["-m", "venv"], ["-m", "ensurepip"], ["-m", "pip"]])
+        (self.venv / venv_bootstrap.STAMP_NAME).unlink()
+        self.fail_on = {"-m pip"}
+        with self.assertRaises(venv_bootstrap.BootstrapError) as cm:
+            self.execute(self.plan(uv=None))
+        self.assertIn("pip install -r", str(cm.exception))
+
+    def test_refuses_to_replace_a_non_venv_directory(self):
+        self.venv.mkdir()
+        (self.venv / "precious.txt").write_text("keep")
+        with self.assertRaises(venv_bootstrap.BootstrapError):
+            self.execute(self.plan())
+        self.assertTrue((self.venv / "precious.txt").exists())
+
+    def test_requirements_are_pinned(self):
         names = set()
-        for line in req.read_text().splitlines():
+        for line in venv_bootstrap.REQUIREMENTS.read_text().splitlines():
             line = line.split("#")[0].strip()
             if not line:
                 continue
@@ -534,38 +817,6 @@ class VenvBootstrapTests(unittest.TestCase):
             self.assertIn("==", spec, f"unpinned requirement: {line}")
             names.add(spec.split("==")[0].lower())
         self.assertEqual(names, {"pyserial", "pyside6-essentials", "pyqtgraph", "numpy"})
-        with tempfile.TemporaryDirectory() as d:
-            r = Path(d) / "r.txt"
-            r.write_text("a==1\n")
-            one = venv_bootstrap.requirements_digest(r)
-            r.write_text("a==2\n")
-            self.assertNotEqual(one, venv_bootstrap.requirements_digest(r))
-
-    def test_ensure_venv_installs_once_per_requirements(self):
-        calls = []
-        with tempfile.TemporaryDirectory() as d:
-            venv, req = Path(d) / "venv", Path(d) / "req.txt"
-            req.write_text("pyserial==3.5\n")
-            py = venv_bootstrap.venv_python(venv)
-
-            def fake_run(cmd, check):
-                calls.append(cmd[:3])
-                if "venv" in cmd:
-                    py.parent.mkdir(parents=True)
-                    py.write_text("")
-
-            old = venv_bootstrap.subprocess.run
-            venv_bootstrap.subprocess.run = fake_run
-            try:
-                with contextlib.redirect_stderr(io.StringIO()):
-                    venv_bootstrap.ensure_venv(venv, req, uv="uv")
-                    venv_bootstrap.ensure_venv(venv, req, uv="uv")
-                    self.assertEqual(calls, [["uv", "venv", "--quiet"], ["uv", "pip", "install"]])
-                    req.write_text("pyserial==3.5\nnumpy==2.5.5\n")
-                    venv_bootstrap.ensure_venv(venv, req, uv="uv")
-                    self.assertEqual(len(calls), 3)
-            finally:
-                venv_bootstrap.subprocess.run = old
 
     def test_cli_accepts_no_venv_and_ui_modes(self):
         a = daq_bench.parse_args(["--simulate", "--no-venv", "ui", "--web"])

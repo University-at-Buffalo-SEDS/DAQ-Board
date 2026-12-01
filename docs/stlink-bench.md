@@ -264,13 +264,21 @@ An identical request refreshes the lease without restarting the output.
 
 ## Host tool
 
-`tools/daq_bench/daq_bench.py` is the host side: command-line commands, a
-desktop UI (`ui`: PySide6 + pyqtgraph in the tool's own venv, created from
-`tools/daq_bench/requirements.txt` on first run) with a live chart of every
-channel, and a standard-library browser page (`ui --web`). The desktop UI
-charts every MCP3564R channel, the STM32 analog values, VDDA, the MCP3564R
-temperature and both DAC outputs' commanded level and readback (connector
-volts, with the STATUS set point drawn on them) over 10 s – 10 min windows
-with min/max-per-pixel decimation. It streams at 20 Hz by default, the
-maximum above; one SAMPLE frame is 323 bytes on the wire (28 ms at 115200
-8N1), so 20 Hz uses 56 % of the link. See `tools/daq_bench/README.md`.
+`tools/daq_bench/daq_bench.py` is the host side; `python3
+tools/daq_bench/daq_bench.py ui` is all it takes. Every command sets up the
+repository's `.venv` from `tools/daq_bench/requirements.txt` on first use
+(uv when available, falling back to pip) and re-runs itself there, and finds
+the ST-Link VCP by itself (USB VID 0x0483 with an ST-Link PID or name; with
+several, the one that answers HELLO as a DAQ — safe because the board is
+silent until it gets a valid request); `--port`/`--serial` choose
+explicitly. It offers command-line commands, a desktop UI (`ui`: PySide6 +
+pyqtgraph, port picker with rescan) and a standard-library browser page
+(`ui --web`). The desktop UI charts every MCP3564R channel, the STM32 analog
+values, VDDA, the MCP3564R temperature and, for both DAC outputs, the
+commanded level and the readback (SAMPLE carries both channels' ADC4
+readback, NaN while a channel is off), each with the STATUS set point drawn
+on it, over 10 s – 10 min windows with min/max-per-pixel decimation. It
+lists every STATUS field, including ones newer firmware adds, and offers
+DAC waveform modes only when INFO reports them. It streams at 20 Hz by
+default, the maximum above; one SAMPLE frame is 323 bytes on the wire (28 ms
+at 115200 8N1), so 20 Hz uses 56 % of the link. See `tools/daq_bench/README.md`.

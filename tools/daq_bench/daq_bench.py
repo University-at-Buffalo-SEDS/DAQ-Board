@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Operate the DAQ board over the ST-Link virtual COM port (USART1, 115200 8N1).
 
-  daq_bench.py --port /dev/ttyACM0 info|status|read
+  daq_bench.py ui                        (finds the ST-Link by itself)
+  daq_bench.py info|status|read          (--port PORT or --serial SN to pick one)
   daq_bench.py --port COM5 stream --rate 10 --count 50 [--csv FILE]
   daq_bench.py --port /dev/cu.usbmodem1 set-dac --channel 0 --volts 1.0 [--hold 30]
   daq_bench.py --port /dev/ttyACM0 off [--channel 0]
@@ -9,8 +10,10 @@
   daq_bench.py --simulate <command>      (no hardware; Python model of the firmware)
   daq_bench.py --list-ports
 
-Runs inside tools/daq_bench/.venv, created and filled from requirements.txt on
-first use (--no-venv or DAQ_BENCH_NO_VENV=1 to use the current Python).
+Runs inside the repository's .venv, created and filled from
+tools/daq_bench/requirements.txt on first use (--no-venv or
+DAQ_BENCH_NO_VENV=1 to use the current Python). Without --port the ST-Link
+virtual COM port is found automatically (see bench_discover.py).
 
 See tools/daq_bench/README.md and docs/stlink-bench.md.
 """
@@ -31,19 +34,23 @@ if str(HERE) not in sys.path:
 import protocol as P  # noqa: E402
 from bench_client import BenchClient, BenchError  # noqa: E402
 from bench_sim import SimBoard, SimulatorTransport  # noqa: E402
-from bench_transport import SerialTransport, list_ports  # noqa: E402
+from bench_transport import SerialTransport  # noqa: E402
+import bench_discover  # noqa: E402
 
 
 def parse_args(argv):
     ap = argparse.ArgumentParser(prog="daq_bench.py", description=__doc__.split("\n\n")[0])
-    ap.add_argument("--port", help="serial port of the ST-Link VCP (e.g. /dev/ttyACM0, COM5)")
+    ap.add_argument("--port", help="serial port of the ST-Link VCP (e.g. /dev/ttyACM0, COM5); "
+                    "default: found automatically")
+    ap.add_argument("--serial", "--probe", dest="serial", metavar="SN",
+                    help="with several ST-Links: use the one with this USB serial number (or prefix)")
     ap.add_argument("--simulate", action="store_true", help="talk to the built-in board simulator")
     ap.add_argument("--list-ports", action="store_true", help="list serial ports and exit")
     ap.add_argument("--timeout", type=float, default=0.5, help="reply timeout, s (default 0.5)")
     ap.add_argument("--retries", type=int, default=2, help="retries per request (default 2)")
     ap.add_argument("--json", action="store_true", help="print JSON instead of text")
     ap.add_argument("--no-venv", action="store_true",
-                    help="use the current Python instead of tools/daq_bench/.venv")
+                    help="use the current Python instead of the repository's .venv")
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
                         help="print JSON instead of text")
@@ -79,9 +86,19 @@ def parse_args(argv):
     args = ap.parse_args(argv)
     if not args.list_ports and not args.command:
         ap.error("a command is required (info, status, read, stream, set-dac, off, ui)")
-    if not args.list_ports and not args.simulate and not args.port:
-        ap.error("--port is required (or --simulate); --list-ports shows candidates")
     return args
+
+
+def resolve_port(args, err=None) -> None:
+    """Fill args.port from the ST-Link discovery when it was not given.
+    Raises bench_discover.DiscoveryError with advice when there is no answer."""
+    err = err or sys.stderr
+    args.port_info = None
+    if args.simulate or args.port:
+        return
+    choice = bench_discover.discover(args.serial, interactive=sys.stdin.isatty())
+    args.port, args.port_info = choice.port.device, choice.port
+    print(f"using {choice.port.label()} ({choice.reason})", file=err, flush=True)
 
 
 def open_client(args) -> tuple[BenchClient, SimBoard | None]:
@@ -89,6 +106,11 @@ def open_client(args) -> tuple[BenchClient, SimBoard | None]:
         board = SimBoard()
         return BenchClient(SimulatorTransport(board), args.timeout, args.retries), board
     return BenchClient(SerialTransport(args.port), args.timeout, args.retries), None
+
+
+def remember_port(args) -> None:
+    if not args.simulate and args.port:
+        bench_discover.remember(getattr(args, "port_info", None) or bench_discover.PortInfo(args.port))
 
 
 def fmt(v, digits=4):
@@ -202,15 +224,26 @@ def run(argv=None, out=sys.stdout, stop: threading.Event | None = None,
     stop = stop or threading.Event()
     if args.list_ports:
         try:
-            ports = list_ports()
+            ports = bench_discover.list_all()
         except RuntimeError as e:
             print(e, file=sys.stderr)
             return 1
-        for dev, desc in ports:
-            print(f"{dev}\t{desc}", file=out)
+        for p in ports:
+            print(f"{p.label()}{'  <- ST-Link' if p.is_stlink else ''}", file=out)
         if not ports:
             print("no serial ports found", file=out)
         return 0
+    if args.command == "ui" and not args.web and client_factory is None:
+        return cmd_desktop(args, out)
+    if client_factory is None:
+        try:
+            resolve_port(args)
+        except bench_discover.DiscoveryError as e:
+            print(e, file=sys.stderr)
+            return 1
+        except RuntimeError as e:  # pyserial missing.
+            print(e, file=sys.stderr)
+            return 1
     try:
         client, board = (client_factory or open_client)(args)
     except (RuntimeError, OSError) as e:
@@ -218,6 +251,8 @@ def run(argv=None, out=sys.stdout, stop: threading.Event | None = None,
         return 1
     try:
         info = client.hello()
+        if client_factory is None:
+            remember_port(args)
         if args.command == "info":
             emit(args, info, print_info, out)
         elif args.command == "status":
@@ -249,8 +284,6 @@ def run(argv=None, out=sys.stdout, stop: threading.Event | None = None,
 
 
 def cmd_ui(args, client, board, out, stop) -> int:
-    if not args.web:
-        return cmd_desktop(args, client, board, out)
     from bench_web import BenchApp, make_server  # noqa: PLC0415
     app = BenchApp(client, rate_hz=args.rate, history_s=args.history, record_dir=args.record_dir,
                    port_name="simulator" if board else args.port, sim_board=board)
@@ -273,21 +306,45 @@ def cmd_ui(args, client, board, out, stop) -> int:
     return 0
 
 
-def cmd_desktop(args, client, board, out) -> int:
+def desktop_start(args) -> tuple[str | None, str]:
+    """(port to connect at start, or None; a line for the UI's status). The
+    UI opens even when no ST-Link is found, with a port picker and Rescan."""
+    if args.simulate:
+        return "simulator", "simulator"
+    if args.port:
+        return args.port, f"using {args.port} (--port)"
+    try:
+        choice = bench_discover.discover(args.serial, interactive=False)
+    except (bench_discover.DiscoveryError, RuntimeError) as e:
+        return None, str(e)
+    return choice.port.device, f"using {choice.port.label()} ({choice.reason})"
+
+
+def cmd_desktop(args, out) -> int:
     try:
         import bench_qt  # noqa: PLC0415
     except ImportError as e:
         print(f"the desktop UI needs PySide6, pyqtgraph and numpy ({e}). Run without --no-venv so "
-              "daq_bench.py installs them into tools/daq_bench/.venv, or use `ui --web`.",
+              "daq_bench.py installs them into the repository's .venv, or use `ui --web`.",
               file=sys.stderr)
         return 1
     from bench_app import BenchApp  # noqa: PLC0415
-    app = BenchApp(client, rate_hz=args.rate, history_s=args.history, record_dir=args.record_dir,
-                   port_name="simulator" if board else args.port, sim_board=board)
-    try:
-        return bench_qt.run_gui(app, args.record_dir, out)
-    finally:
-        app.close()
+
+    def make_app(port: str) -> BenchApp:
+        """A session on `port` ("simulator" for the built-in model)."""
+        if port == "simulator":
+            board = SimBoard()
+            client = BenchClient(SimulatorTransport(board), args.timeout, args.retries)
+        else:
+            board = None
+            client = BenchClient(SerialTransport(port), args.timeout, args.retries)
+        return BenchApp(client, rate_hz=args.rate, history_s=args.history, record_dir=args.record_dir,
+                        port_name="simulator" if board else port, sim_board=board)
+
+    port, note = desktop_start(args)
+    print(note, file=sys.stderr, flush=True)
+    return bench_qt.run_gui(make_app, port, note, simulate=args.simulate,
+                            record_dir=args.record_dir, history_s=args.history, out=out)
 
 
 def _interrupt(*_):

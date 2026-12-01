@@ -194,7 +194,8 @@ is in connector volts.
 With only an ST-Link plugged in (no CAN network), `tools/daq_bench` reads every
 ADC channel (MCP3564R codes, pin volts, load-cell raw and calibrated values,
 STM32 analog inputs, VDDA), plots every channel live in a desktop window
-(`daq_bench.py ui`), and sets DC levels on the DAC within the same
+(`python3 tools/daq_bench/daq_bench.py ui`: it sets up its venv and finds the
+ST-Link by itself), and sets DC levels on the DAC within the same
 limit. It uses the STLINK-V3 virtual COM port on J4 (USART1, 115200 8N1); the
 firmware stays silent until the tool talks to it. The network always has
 priority: the bench may drive the DAC only after 3 s without CAN traffic, and
