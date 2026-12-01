@@ -106,6 +106,19 @@ def plan_from_args(args: argparse.Namespace, env: Optional[dict] = None) -> Sign
     )
 
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def tool_env() -> dict:
+    """Environment for LaunchCore's host tools: their venv lives in this
+    repository's .venv (git-ignored) rather than in the fetched LaunchCore
+    copy under the build tree, so every build tree and a clean build reuse
+    one venv. LAUNCHCORE_VENV, when set, still wins."""
+    env = dict(os.environ)
+    env.setdefault("LAUNCHCORE_VENV", str(REPO_ROOT / ".venv"))
+    return env
+
+
 def _sign_tool(launchcore_source: Path) -> Path:
     tool = launchcore_source / "tools" / "launchcore_sign.py"
     if not tool.is_file():
@@ -119,7 +132,7 @@ def verify_image(launchcore_source: Path, image: Path, public_keys: Sequence[Pat
     for key in public_keys:
         cmd += ["--pub", str(key)]
     cmd.append(str(image))
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, text=True, env=tool_env())
     return result.returncode == 0
 
 
@@ -169,7 +182,7 @@ def sign_image(
         cmd.append("--no-keyring")
     cmd.append(str(image))
     say("run", " ".join(cmd))
-    subprocess.run(cmd, check=True, pass_fds=pass_fds)
+    subprocess.run(cmd, check=True, pass_fds=pass_fds, env=tool_env())
     if not verify_image(launchcore_source, image, [public_key]):
         raise RuntimeError(f"{image} does not verify against {public_key} after signing: "
                            "the key file does not belong to the bootloader's public key")
@@ -238,7 +251,7 @@ def make_test_key(launchcore_source: Path, build_dir: Path) -> Path:
          "--key-file", str(key_file), "--passphrase-file", str(passphrase_file), "--no-keyring",
          "--kdf-memory-mib", "64", "--kdf-iterations", "2",
          "--label", "simulator-only throwaway key (build tree)"],
-        check=True, stdout=subprocess.DEVNULL,
+        check=True, stdout=subprocess.DEVNULL, env=tool_env(),
     )
     return public_key
 

@@ -663,7 +663,8 @@ def sign_application_image(ui: UI, cfg: BuildConfig, app_image: Path, factory: b
     except subprocess.CalledProcessError as error:
         raise FriendlyError(
             f"Signing {app_image.name} failed (exit {error.returncode}).\n"
-            "Give the team key passphrase at the prompt, with --passphrase-fd/--passphrase-file, "
+            "The signing tool's message above says why. If it was the passphrase: "
+            "give the team key passphrase at the prompt, with --passphrase-fd/--passphrase-file, "
             "or remember it with LaunchCore's tools/launchcore_keys.py remember; "
             "bench builds can use --no-sign.") from None
     except RuntimeError as error:

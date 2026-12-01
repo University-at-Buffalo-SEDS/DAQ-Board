@@ -50,6 +50,14 @@ is secret; see LaunchCore's `docs/key_management.md`.
   (`tools/launchcore_keys.py remember --key-file <lckey>` in the LaunchCore
   checkout; `--no-keyring` ignores it) or the terminal prompt. The OTA
   `.seds` file is made from the signed image.
+- **Python packages for signing**: LaunchCore's key and signing tools need
+  `cryptography`, `argon2-cffi` and `keyring`. On first use they create a venv
+  in this repository's `.venv` (git-ignored; `uv` when installed, else
+  `python3 -m venv`), install LaunchCore's pinned `tools/requirements.txt`
+  there and reuse it for every build tree. `LAUNCHCORE_VENV=DIR` puts it
+  elsewhere. If uv's cache is not writable (a `~/.cache/uv` once created with
+  `sudo`), the install retries without the cache and then with pip; fix the
+  cache with `sudo chown -R "$USER" ~/.cache/uv` or `uv cache clean`.
 - **Bench** (`--no-sign`): no-sign bootloader, image labelled unsigned
   (`mkimage.py --no-sign`). Bench boards run signed flight images too.
 - **Simulator** (`build.py test --all`, and peers built by the network bay):
