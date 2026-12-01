@@ -127,6 +127,14 @@ before now, auto-scaled Y) and min / max / mean over the window underneath;
 the DAC panel on the right shows the bench-gate banner (green when the bench
 may drive the DAC, red with the reason when not) and one box per output.
 
+- **Window size**: it opens inside the available area of the screen it
+  appears on (below the macOS menu bar, clear of the Dock, in logical
+  pixels on HiDPI), centred, and resizes freely down to 720×460: the top
+  rows wrap, the charts scroll and pick as many columns as fit, and the DAC
+  panel sits in a splitter (drag it, or View → Show DAC panel) with its own
+  scroll bar. The last size and position are restored, pulled back onto a
+  screen if its monitor is gone. **View → Fit to screen** (Ctrl+0 / ⌘0)
+  fills the current screen.
 - **Port picker** in the top row: the serial ports (ST-Links first),
   **Rescan** and **Connect**/**Disconnect**. The window opens even with no
   ST-Link; while disconnected it rescans every 2 s and connects by itself

@@ -412,5 +412,130 @@ class PortPickerTests(unittest.TestCase):
         self.assertIn("permission denied", self.win.gate.text())
 
 
+SCREEN_CHECK = r"""
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+from pathlib import Path
+from PySide6 import QtCore, QtWidgets
+import bench_qt
+from bench_app import BenchApp
+from bench_client import BenchClient
+from bench_sim import SimBoard, SimulatorTransport
+qapp = QtWidgets.QApplication([])
+qapp.setStyleSheet(bench_qt.STYLE)
+settings = QtCore.QSettings(sys.argv[2], QtCore.QSettings.Format.IniFormat)
+session = bench_qt.BenchSession(None, settings, Path(sys.argv[3]), simulate=True)
+win = session.window
+board = SimBoard()
+session.connect_app(BenchApp(BenchClient(SimulatorTransport(board), timeout=0.3), sim_board=board),
+                     "simulator")
+win.fit_to_screen()
+win.show()
+
+def spin(ms):
+    loop = QtCore.QEventLoop(); QtCore.QTimer.singleShot(ms, loop.quit); loop.exec()
+
+def rect(r):
+    return [r.x(), r.y(), r.width(), r.height()]
+
+def overlaps(container):
+    # Sibling widgets laid out by one layout must not overlap and must stay
+    # inside their parent.
+    bad = []
+    lay = container.layout()
+    kids = [lay.itemAt(i).widget() for i in range(lay.count())] if lay else []
+    kids = [k for k in kids if k is not None and k.isVisible()]
+    for i, a in enumerate(kids):
+        ga = a.geometry()
+        if ga.right() > container.width() + 1 or ga.bottom() > container.height() + 1:
+            bad.append(f"{type(a).__name__} {a.objectName() or ''} outside {type(container).__name__}")
+        for b in kids[i + 1:]:
+            if ga.intersects(b.geometry()):
+                bad.append(f"{type(a).__name__} overlaps {type(b).__name__}")
+    return bad
+
+spin(600)
+out = {"avail": rect(win.screen().availableGeometry()), "frame": rect(win.frameGeometry()),
+       "geometry": rect(win.geometry()), "hint": [win.minimumSizeHint().width(),
+                                                    win.minimumSizeHint().height()],
+       "minimum": [win.minimumSize().width(), win.minimumSize().height()]}
+win.resize(win.minimumSize())
+spin(400)
+out["at_min"] = rect(win.geometry())
+out["bad"] = overlaps(win.header) + overlaps(win.toolbar)
+for box in win.dac_boxes:
+    out["bad"] += [m for m in overlaps(box)]
+out["dac_visible"] = win.dac_panel.isVisible()
+out["cards_inside"] = all(c.geometry().right() <= win.flow.width() + 1 for c in win.flow.cards)
+win.close()
+session.close()
+print("RESULT " + json.dumps(out))
+"""
+
+
+@unittest.skipIf(bench_qt is None, "PySide6/pyqtgraph not installed (use the repository .venv)")
+class ScreenFitTests(unittest.TestCase):
+    """The window fits small screens (a fresh process per simulated screen,
+    via the offscreen platform's screen configuration)."""
+
+    def run_on_screen(self, width, height, dpr=1, saved=None):
+        import json
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / "screens.json"
+            cfg.write_text(json.dumps({"screens": [{"name": "s", "x": 0, "y": 0, "width": width,
+                                                    "height": height, "logicalDpi": 96,
+                                                    "logicalBaseDpi": 96, "dpr": dpr}]}))
+            ini = Path(d) / "settings.ini"
+            if saved:
+                s = QtCore.QSettings(str(ini), QtCore.QSettings.Format.IniFormat)
+                s.setValue("window_geometry", list(saved))
+                s.sync()
+            env = dict(os.environ, QT_QPA_PLATFORM=f"offscreen:configfile={cfg}")
+            r = subprocess.run([sys.executable, "-c", SCREEN_CHECK, str(TOOL), str(ini), d],
+                               capture_output=True, text=True, timeout=60, env=env)
+            line = [x for x in r.stdout.splitlines() if x.startswith("RESULT ")]
+            self.assertTrue(line, r.stdout + r.stderr)
+            return json.loads(line[0][7:])
+
+    def assert_inside(self, rect, area):
+        self.assertGreaterEqual(rect[0], area[0])
+        self.assertGreaterEqual(rect[1], area[1])
+        self.assertLessEqual(rect[0] + rect[2], area[0] + area[2])
+        self.assertLessEqual(rect[1] + rect[3], area[1] + area[3])
+
+    def test_small_screens(self):
+        for w, h, dpr in ((1280, 720, 1), (1440, 900, 2), (1024, 640, 1)):
+            with self.subTest(screen=(w, h, dpr)):
+                r = self.run_on_screen(w, h, dpr)
+                self.assertEqual(r["avail"], [0, 0, w, h])
+                self.assertLessEqual(r["hint"][0], w)
+                self.assertLessEqual(r["hint"][1], h)
+                self.assert_inside(r["frame"], r["avail"])
+                self.assertLessEqual(r["minimum"][0], 800)
+                self.assertLessEqual(r["minimum"][1], 500)
+                self.assertEqual(r["at_min"][2:], r["minimum"])  # Resizes down to the minimum.
+                self.assertEqual(r["bad"], [])
+                self.assertTrue(r["cards_inside"])
+                self.assertTrue(r["dac_visible"])
+
+    def test_saved_geometry_off_screen_is_clamped(self):
+        r = self.run_on_screen(1280, 720, saved=(2600, 1500, 1600, 1000))  # Unplugged monitor.
+        self.assert_inside(r["frame"], r["avail"])
+        r = self.run_on_screen(1440, 900, saved=(100, 80, 900, 600))  # Still fits: kept.
+        self.assertEqual(r["frame"][:2], [100, 80])
+
+    def test_fit_rect(self):
+        fit = bench_qt.fit_rect
+        self.assertEqual(fit(None, [(0, 25, 1440, 875)]), (24, 49, 1392, 827))  # Menu bar at top.
+        self.assertEqual(fit(None, [(0, 0, 2560, 1440)]), (530, 245, 1500, 950))  # Default, centred.
+        self.assertEqual(fit((2600, 1500, 1600, 1000), [(0, 0, 1280, 720)]), (24, 24, 1232, 672))
+        # Mostly on the second monitor: stays there, size clamped to it.
+        self.assertEqual(fit((1500, 100, 2000, 900), [(0, 0, 1280, 720), (1280, 0, 1920, 1080)]),
+                         (1280, 100, 1920, 900))
+        self.assertEqual(fit((100, 600, 800, 400), [(0, 0, 1280, 720)]), (100, 260, 800, 460))  # Pulled up, at least the minimum size.
+        self.assertEqual(fit((1270, 710, 800, 400), [(0, 0, 1280, 720)]), (24, 24, 1232, 672))  # A sliver: default size, centred.
+
+
 if __name__ == "__main__":
     unittest.main()

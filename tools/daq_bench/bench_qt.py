@@ -301,7 +301,7 @@ class ChartCard(QtWidgets.QFrame):
         self.flag = _label("", muted=True)
         row.addWidget(self.flag)
         lay.addLayout(row)
-        self.plot = _plot_widget(120)
+        self.plot = _plot_widget(100)
         self.curve = self.plot.getPlotItem().plot(connect="finite")
         self.setpoint = None
         if series.get("setpoint"):
@@ -312,7 +312,7 @@ class ChartCard(QtWidgets.QFrame):
         self.stats.setStyleSheet("font-size:11px;")
         lay.addWidget(self.stats)
         self.set_color(color)
-        self.setMinimumWidth(300)
+        self.setMinimumWidth(240)
 
     def set_color(self, color: str) -> None:
         self.color = color
@@ -690,6 +690,140 @@ class DacBox(QtWidgets.QGroupBox):
 
 # ---- main window ---------------------------------------------------------------------------
 
+class FlowLayout(QtWidgets.QLayout):
+    """Widgets left to right, wrapping onto new rows when the width runs
+    out (Qt's flow-layout example), so the top rows never force a width."""
+
+    def __init__(self, parent=None, spacing: int = 6) -> None:
+        super().__init__(parent)
+        self._items: list[QtWidgets.QLayoutItem] = []
+        self.setSpacing(spacing)
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item) -> None:  # noqa: N802
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, i):  # noqa: N802
+        return self._items[i] if 0 <= i < len(self._items) else None
+
+    def takeAt(self, i):  # noqa: N802
+        return self._items.pop(i) if 0 <= i < len(self._items) else None
+
+    def expandingDirections(self):  # noqa: N802
+        return QtCore.Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        return self._place(QtCore.QRect(0, 0, width, 0), apply=False)
+
+    def setGeometry(self, rect) -> None:  # noqa: N802
+        super().setGeometry(rect)
+        self._place(rect, apply=True)
+
+    def sizeHint(self):  # noqa: N802
+        return self.minimumSize()
+
+    def minimumSize(self):  # noqa: N802
+        size = QtCore.QSize()
+        for it in self._items:
+            size = size.expandedTo(it.minimumSize())
+        m = self.contentsMargins()
+        return size + QtCore.QSize(m.left() + m.right(), m.top() + m.bottom())
+
+    def _place(self, rect, apply: bool) -> int:
+        m = self.contentsMargins()
+        r = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+        x, y, line = r.x(), r.y(), 0
+        sp = self.spacing()
+        for it in self._items:
+            if it.widget() is not None and it.widget().isHidden():
+                continue
+            hint = it.sizeHint()
+            if x + hint.width() > r.right() + 1 and line > 0:
+                x, y, line = r.x(), y + line + sp, 0
+            if apply:
+                w = min(hint.width(), max(1, r.width()))
+                it.setGeometry(QtCore.QRect(QtCore.QPoint(x, y), QtCore.QSize(w, hint.height())))
+            x += hint.width() + sp
+            line = max(line, hint.height())
+        return y + line - rect.y() + m.bottom()
+
+
+class FlowWidget(QtWidgets.QWidget):
+    """Holds a FlowLayout and keeps its own minimum height equal to the
+    wrapped rows' height at the current width, so the rows below move down
+    instead of being overlapped."""
+
+    def resizeEvent(self, e) -> None:  # noqa: N802
+        super().resizeEvent(e)
+        self._fit()
+
+    def _fit(self) -> None:
+        h = self.layout().heightForWidth(max(1, self.width()))
+        if h != self.minimumHeight():
+            self.setMinimumHeight(h)
+
+    def event(self, e) -> bool:
+        if e.type() == QtCore.QEvent.Type.LayoutRequest:
+            self._fit()
+        return super().event(e)
+
+
+def _flow_widget() -> tuple[QtWidgets.QWidget, FlowLayout]:
+    w = FlowWidget()
+    lay = FlowLayout(w)
+    w.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Minimum)
+    return w, lay
+
+
+MIN_WINDOW = (720, 460)
+DEFAULT_WINDOW = (1500, 950)
+SCREEN_MARGIN = 24
+MIN_VISIBLE_AREA = 200 * 100
+FRAME_TOP_GUESS = 28  # Title bar height before the window manager reports it.
+
+
+def fit_rect(saved: tuple | None, screens: list[tuple], preferred: tuple | None = None,
+             default: tuple = DEFAULT_WINDOW, margin: int = SCREEN_MARGIN,
+             minimum: tuple = MIN_WINDOW) -> tuple[int, int, int, int]:
+    """Window geometry (x, y, w, h) inside a screen's available area.
+
+    `screens` are available rectangles (x, y, w, h), preferred first. A saved
+    geometry is kept when most of it is on one screen (its size clamped to
+    that screen); otherwise, e.g. its monitor was unplugged, the window is
+    centred on the preferred screen at the default size, clamped likewise."""
+    def inter(a, b):
+        w = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
+        h = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])
+        return max(0, w) * max(0, h)
+
+    if not screens:
+        screens = [(0, 0) + tuple(default)]
+    target, keep = screens[0], False
+    if saved and saved[2] > 0 and saved[3] > 0:
+        best = max(screens, key=lambda sc: inter(saved, sc))
+        # Kept (and pulled fully on screen) when a usable part of it is still
+        # visible; a window on an unplugged monitor is re-centred instead.
+        if inter(saved, best) >= min(MIN_VISIBLE_AREA, saved[2] * saved[3]):
+            target, keep = best, True
+    sx, sy, sw, sh = target
+    room_w, room_h = max(1, sw - 2 * margin), max(1, sh - 2 * margin)
+    if keep:
+        w = min(max(saved[2], minimum[0]), sw)
+        h = min(max(saved[3], minimum[1]), sh)
+        x = min(max(saved[0], sx), sx + sw - w)
+        y = min(max(saved[1], sy), sy + sh - h)
+        return int(x), int(y), int(w), int(h)
+    w, h = preferred or default
+    w, h = min(w, room_w), min(h, room_h)
+    return int(sx + (sw - w) // 2), int(sy + (sh - h) // 2), int(w), int(h)
+
+
 class BenchWindow(QtWidgets.QMainWindow):
     request_set = QtCore.Signal(int, float, int)
     request_wave = QtCore.Signal(int, str, dict, int)
@@ -709,7 +843,7 @@ class BenchWindow(QtWidgets.QMainWindow):
         self.settings = settings
         self.record_dir = Path(record_dir or Path.cwd())
         self.setWindowTitle("DAQ Bench")
-        self.resize(1500, 950)
+        self.setMinimumSize(*MIN_WINDOW)
         self.series = [dict(x) for x in series_keys()]
         self.series_by_key = {s["key"]: s for s in self.series}
         self.order = [s["key"] for s in self.series]
@@ -744,20 +878,24 @@ class BenchWindow(QtWidgets.QMainWindow):
         outer = QtWidgets.QVBoxLayout(central)
         outer.setContentsMargins(12, 10, 12, 10)
         outer.setSpacing(8)
-        outer.addLayout(self._build_header())
-        split = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
-        split.setChildrenCollapsible(False)
+        outer.addWidget(self._build_header())
+        split = self.split = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
+        split.setChildrenCollapsible(True)
         self.tabs = QtWidgets.QTabWidget()
         self.tabs.addTab(self._build_charts(), "Charts")
         self.tabs.addTab(self._build_tables(), "Readings")
         self.events = QtWidgets.QListWidget()
         self.tabs.addTab(self.events, "Events")
+        self.tabs.setMinimumWidth(320)
         split.addWidget(self.tabs)
         split.addWidget(self._build_dac_panel())
+        split.setCollapsible(0, False)
         split.setStretchFactor(0, 1)
-        split.setSizes([1120, 380])
+        split.setStretchFactor(1, 0)
+        split.setSizes([1120, 360])
         outer.addWidget(split, 1)
         self.setCentralWidget(central)
+        self._build_menu()
 
         self.cards: dict[str, ChartCard] = {}
         self._rebuild_cards()
@@ -800,12 +938,92 @@ class BenchWindow(QtWidgets.QMainWindow):
         s.setValue("fixed", {k: list(c.fixed) for k, c in self.cards.items() if c.fixed})
         s.sync()
 
+    # -- window geometry -------------------------------------------------------------------
+    def _build_menu(self) -> None:
+        view = self.menuBar().addMenu("View")
+        fit = view.addAction("Fit to screen")
+        fit.setShortcut(QtGui.QKeySequence("Ctrl+0"))
+        fit.triggered.connect(lambda: self.fit_to_screen(force=True))
+        self.dac_action = view.addAction("Show DAC panel")
+        self.dac_action.setCheckable(True)
+        self.dac_action.setChecked(True)
+        self.dac_action.toggled.connect(self.dac_panel.setVisible)
+
+    def _screens(self) -> list:
+        """Available areas, the screen the window is on (or the cursor's,
+        else the primary) first."""
+        app = QtGui.QGuiApplication
+        first = self.screen() if self.isVisible() else (app.screenAt(QtGui.QCursor.pos())
+                                                         or app.primaryScreen())
+        screens = [first] + [sc for sc in app.screens() if sc is not first]
+        out = []
+        for sc in screens:
+            if sc is not None:
+                g = sc.availableGeometry()
+                out.append((g.x(), g.y(), g.width(), g.height()))
+        return out
+
+    def saved_geometry(self) -> tuple | None:
+        if self.settings is None:
+            return None
+        g = self.settings.value("window_geometry")
+        try:
+            g = tuple(int(v) for v in g)
+            return g if len(g) == 4 else None
+        except (TypeError, ValueError):
+            return None
+
+    def fit_to_screen(self, force: bool = False, screens: list | None = None) -> tuple:
+        """Place the window inside the available area of its screen: the
+        saved geometry when it is still on a screen (clamped), else centred
+        at the default size. `force` ignores the saved geometry (View →
+        Fit to screen fills most of the current screen)."""
+        screens = screens or self._screens()
+        if force and screens:
+            sx, sy, sw, sh = screens[0]
+            rect = fit_rect(None, screens, preferred=(sw, sh))
+        else:
+            rect = fit_rect(None if force else self.saved_geometry(), screens)
+        if self.isMaximized() or self.isFullScreen():
+            self.showNormal()
+        # `rect` is the outer frame (title bar included); Qt places the client
+        # area. Before the first show the frame is unknown: assume a title bar.
+        fg, g = self.frameGeometry(), self.geometry()
+        if self.isVisible() and fg.height() > g.height():
+            extra_w, extra_h = fg.width() - g.width(), fg.height() - g.height()
+        else:
+            extra_w, extra_h = 0, FRAME_TOP_GUESS
+            self._refit = rect  # Redone with the real frame once shown.
+        x, y, w, h = rect
+        self.resize(max(1, w - extra_w), max(1, h - extra_h))
+        self.move(x, y)  # Top-level move() places the frame's corner.
+        return rect
+
+    def showEvent(self, e) -> None:  # noqa: N802
+        super().showEvent(e)
+        rect = getattr(self, "_refit", None)
+        if rect is not None:
+            self._refit = None
+            QtCore.QTimer.singleShot(0, lambda: self._apply_frame(rect))
+
+    def _apply_frame(self, rect) -> None:
+        fg, g = self.frameGeometry(), self.geometry()
+        x, y, w, h = rect
+        self.resize(max(1, w - (fg.width() - g.width())), max(1, h - (fg.height() - g.height())))
+        self.move(x, y)
+
+    def _save_geometry(self) -> None:
+        if self.settings is not None and not (self.isMaximized() or self.isFullScreen()):
+            g = self.frameGeometry()
+            self.settings.setValue("window_geometry", [g.x(), g.y(), g.width(), g.height()])
+
     # -- layout -------------------------------------------------------------------------------
     def _pill(self, text: str) -> QtWidgets.QLabel:
         return _label(text, name="pill")
 
-    def _build_header(self) -> QtWidgets.QHBoxLayout:
-        h = QtWidgets.QHBoxLayout()
+    def _build_header(self) -> QtWidgets.QWidget:
+        box, h = _flow_widget()
+        self.header = box
         title = _label("DAQ Bench")
         title.setStyleSheet("font-size:18px; font-weight:700; margin-right:8px;")
         h.addWidget(title)
@@ -817,9 +1035,10 @@ class BenchWindow(QtWidgets.QMainWindow):
         self.p_temp = self._pill("MCP -")
         for p in (self.p_link, self.p_uptime, self.p_frames, self.p_net, self.p_vdda, self.p_temp):
             h.addWidget(p)
-        h.addStretch(1)
         self.port_box = QtWidgets.QComboBox()
-        self.port_box.setMinimumWidth(260)
+        self.port_box.setSizeAdjustPolicy(
+            QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.port_box.setMinimumContentsLength(22)
         self.port_box.setToolTip("ST-Link virtual COM ports (ST-Links first)")
         self.rescan_btn = QtWidgets.QPushButton("Rescan")
         self.rescan_btn.setToolTip("List the serial ports again")
@@ -837,14 +1056,15 @@ class BenchWindow(QtWidgets.QMainWindow):
         self.rec_btn.clicked.connect(self._toggle_record)
         h.addWidget(self.rec_btn)
         self.rec_info = _label("", muted=True)
+        self.rec_info.setMaximumWidth(280)
         h.addWidget(self.rec_info)
-        return h
+        return box
 
     def _build_charts(self) -> QtWidgets.QWidget:
         page = QtWidgets.QWidget()
         v = QtWidgets.QVBoxLayout(page)
         v.setContentsMargins(0, 8, 0, 0)
-        bar = QtWidgets.QHBoxLayout()
+        self.toolbar, bar = _flow_widget()
         bar.addWidget(_label("Window", muted=True))
         self.win_group = QtWidgets.QButtonGroup(self)
         for secs, text in WINDOWS:
@@ -855,7 +1075,6 @@ class BenchWindow(QtWidgets.QMainWindow):
             self.win_group.addButton(b)
             bar.addWidget(b)
         self.win_group.buttonClicked.connect(lambda b: self.set_window(b.property("seconds")))
-        bar.addSpacing(12)
         self.view_group = QtWidgets.QButtonGroup(self)
         for key, text in (("cards", "Per channel"), ("overlay", "Overlay")):
             b = QtWidgets.QPushButton(text)
@@ -870,7 +1089,6 @@ class BenchWindow(QtWidgets.QMainWindow):
         self.norm.setToolTip("Overlay: one shared Y axis, or each channel scaled to its own window range")
         self.norm.currentIndexChanged.connect(self._set_norm)
         bar.addWidget(self.norm)
-        bar.addSpacing(12)
         self.pause_btn = QtWidgets.QPushButton("Pause")
         self.pause_btn.setCheckable(True)
         self.pause_btn.setToolTip("Freeze the charts (Space). Samples keep being buffered.")
@@ -886,10 +1104,9 @@ class BenchWindow(QtWidgets.QMainWindow):
         chans.clicked.connect(self.edit_channels)
         for b in (self.pause_btn, clear, export, chans):
             bar.addWidget(b)
-        bar.addStretch(1)
         self.perf = _label("", muted=True)
         bar.addWidget(self.perf)
-        v.addLayout(bar)
+        v.addWidget(self.toolbar)
 
         self.stack = QtWidgets.QStackedWidget()
         self.scroll = QtWidgets.QScrollArea()
@@ -899,11 +1116,9 @@ class BenchWindow(QtWidgets.QMainWindow):
         self.scroll.verticalScrollBar().valueChanged.connect(self._mark_dirty)
         self.stack.addWidget(self.scroll)
 
-        ov = QtWidgets.QWidget()
-        ovl = QtWidgets.QHBoxLayout(ov)
-        ovl.setContentsMargins(0, 0, 0, 0)
-        self.overlay = _plot_widget(300)
-        ovl.addWidget(self.overlay, 1)
+        ov = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
+        self.overlay = _plot_widget(160)
+        ov.addWidget(self.overlay)
         self.legend = QtWidgets.QTableWidget(0, 6)
         self.legend.setHorizontalHeaderLabels(["", "Channel", "Now", "Min", "Max", "Unit"])
         self.legend.verticalHeader().setVisible(False)
@@ -914,8 +1129,11 @@ class BenchWindow(QtWidgets.QMainWindow):
             hh.setSectionResizeMode(col, QtWidgets.QHeaderView.ResizeMode.Stretch if col == 1 else
                                     QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
         self.legend.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.legend.setMinimumWidth(460)
-        ovl.addWidget(self.legend)
+        self.legend.setMinimumWidth(160)
+        ov.addWidget(self.legend)
+        ov.setStretchFactor(0, 1)
+        ov.setCollapsible(0, False)
+        ov.setSizes([700, 420])
         self.overlay_curves: dict[str, pg.PlotDataItem] = {}
         self.stack.addWidget(ov)
         self.stack.setCurrentIndex(0 if self.view == "cards" else 1)
@@ -949,7 +1167,7 @@ class BenchWindow(QtWidgets.QMainWindow):
     def _build_dac_panel(self) -> QtWidgets.QWidget:
         scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setMinimumWidth(340)
+        scroll.setMinimumWidth(260)
         scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         w = QtWidgets.QWidget()
         v = QtWidgets.QVBoxLayout(w)
@@ -971,6 +1189,7 @@ class BenchWindow(QtWidgets.QMainWindow):
             v.addWidget(box)
         v.addStretch(1)
         scroll.setWidget(w)
+        self.dac_panel = scroll
         return scroll
 
     # -- card management ---------------------------------------------------------------------
@@ -1479,6 +1698,7 @@ class BenchWindow(QtWidgets.QMainWindow):
 
     # -- lifetime --------------------------------------------------------------------------------
     def closeEvent(self, e) -> None:  # noqa: N802
+        self._save_geometry()
         self._save_settings()
         self.timer.stop()
         super().closeEvent(e)
@@ -1607,6 +1827,7 @@ def run_gui(make_app, port: str | None = None, note: str = "", simulate: bool = 
     wake.start(200)
     qapp.aboutToQuit.connect(session.close)
     try:
+        session.window.fit_to_screen()
         session.window.show()
         if out is not None:
             print("DAQ bench desktop UI running (close the window or Ctrl-C to stop; DAC outputs "
