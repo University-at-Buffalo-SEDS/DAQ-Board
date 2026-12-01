@@ -5,9 +5,12 @@
   daq_bench.py --port COM5 stream --rate 10 --count 50 [--csv FILE]
   daq_bench.py --port /dev/cu.usbmodem1 set-dac --channel 0 --volts 1.0 [--hold 30]
   daq_bench.py --port /dev/ttyACM0 off [--channel 0]
-  daq_bench.py --port /dev/ttyACM0 ui
+  daq_bench.py --port /dev/ttyACM0 ui     (desktop app; `ui --web` for the browser page)
   daq_bench.py --simulate <command>      (no hardware; Python model of the firmware)
   daq_bench.py --list-ports
+
+Runs inside tools/daq_bench/.venv, created and filled from requirements.txt on
+first use (--no-venv or DAQ_BENCH_NO_VENV=1 to use the current Python).
 
 See tools/daq_bench/README.md and docs/stlink-bench.md.
 """
@@ -39,6 +42,8 @@ def parse_args(argv):
     ap.add_argument("--timeout", type=float, default=0.5, help="reply timeout, s (default 0.5)")
     ap.add_argument("--retries", type=int, default=2, help="retries per request (default 2)")
     ap.add_argument("--json", action="store_true", help="print JSON instead of text")
+    ap.add_argument("--no-venv", action="store_true",
+                    help="use the current Python instead of tools/daq_bench/.venv")
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
                         help="print JSON instead of text")
@@ -63,12 +68,14 @@ def parse_args(argv):
                         "and leave it to the lease)")
     o = add("off", help="turn a bench DAC output off")
     o.add_argument("--channel", type=int, choices=(0, 1), help="default: both")
-    u = add("ui", help="local web UI on 127.0.0.1")
-    u.add_argument("--http-port", type=int, default=8765, help="0 = any free port (default 8765)")
-    u.add_argument("--rate", type=int, default=10, help="stream rate, Hz (default 10)")
+    u = add("ui", help="desktop UI with live charts (--web: browser page on 127.0.0.1)")
+    u.add_argument("--web", action="store_true", help="serve the browser page instead of the desktop app")
+    u.add_argument("--http-port", type=int, default=8765, help="--web: 0 = any free port (default 8765)")
+    u.add_argument("--rate", type=int, default=P.STREAM_MAX_HZ,
+                   help=f"stream rate, Hz (default {P.STREAM_MAX_HZ}, the firmware's maximum)")
     u.add_argument("--history", type=float, default=600, help="seconds kept for plots (default 600)")
     u.add_argument("--record-dir", type=Path, default=Path.cwd(), help="where Record CSV writes")
-    u.add_argument("--no-browser", action="store_true", help="do not open a browser")
+    u.add_argument("--no-browser", action="store_true", help="--web: do not open a browser")
     args = ap.parse_args(argv)
     if not args.list_ports and not args.command:
         ap.error("a command is required (info, status, read, stream, set-dac, off, ui)")
@@ -130,14 +137,14 @@ def print_sample(s: P.Sample, out) -> None:
 
 def emit(args, obj, printer, out) -> None:
     if args.json:
-        from bench_web import clean  # noqa: PLC0415
+        from bench_app import clean  # noqa: PLC0415
         print(json.dumps(clean(obj.to_dict()), allow_nan=False), file=out)
     else:
         printer(obj, out)
 
 
 def cmd_stream(args, client: BenchClient, out, stop: threading.Event) -> int:
-    from bench_web import Recorder, flatten  # noqa: PLC0415
+    from bench_app import Recorder, flatten  # noqa: PLC0415
     rec = Recorder(args.csv) if args.csv else None
     try:
         client.stream_start(args.rate)
@@ -146,7 +153,7 @@ def cmd_stream(args, client: BenchClient, out, stop: threading.Event) -> int:
             for s in client.poll_samples(0.1):
                 got += 1
                 if rec:
-                    rec.write(flatten(s))
+                    rec.write(flatten(s, client.info.dac_gain if client.info else None))
                 emit(args, s, print_sample, out)
                 if args.count and got >= args.count:
                     break
@@ -242,6 +249,8 @@ def run(argv=None, out=sys.stdout, stop: threading.Event | None = None,
 
 
 def cmd_ui(args, client, board, out, stop) -> int:
+    if not args.web:
+        return cmd_desktop(args, client, board, out)
     from bench_web import BenchApp, make_server  # noqa: PLC0415
     app = BenchApp(client, rate_hz=args.rate, history_s=args.history, record_dir=args.record_dir,
                    port_name="simulator" if board else args.port, sim_board=board)
@@ -264,6 +273,23 @@ def cmd_ui(args, client, board, out, stop) -> int:
     return 0
 
 
+def cmd_desktop(args, client, board, out) -> int:
+    try:
+        import bench_qt  # noqa: PLC0415
+    except ImportError as e:
+        print(f"the desktop UI needs PySide6, pyqtgraph and numpy ({e}). Run without --no-venv so "
+              "daq_bench.py installs them into tools/daq_bench/.venv, or use `ui --web`.",
+              file=sys.stderr)
+        return 1
+    from bench_app import BenchApp  # noqa: PLC0415
+    app = BenchApp(client, rate_hz=args.rate, history_s=args.history, record_dir=args.record_dir,
+                   port_name="simulator" if board else args.port, sim_board=board)
+    try:
+        return bench_qt.run_gui(app, args.record_dir, out)
+    finally:
+        app.close()
+
+
 def _interrupt(*_):
     raise KeyboardInterrupt
 
@@ -279,4 +305,5 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    import venv_bootstrap  # noqa: E402
+    raise SystemExit(main(venv_bootstrap.ensure_and_reexec(Path(__file__).resolve(), sys.argv[1:])))

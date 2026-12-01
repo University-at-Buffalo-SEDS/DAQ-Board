@@ -1,0 +1,11 @@
+# DAQ bench tool dependencies. daq_bench.py installs these into
+# tools/daq_bench/.venv on first run (uv when on PATH, else pip) and re-runs
+# itself there; --no-venv or DAQ_BENCH_NO_VENV=1 uses the current Python.
+# PySide6 6.11 wheels: Linux x86_64 (glibc >= 2.34) / aarch64, macOS 13+
+# (universal2), Windows x64 / arm64; Python 3.10+.
+pyserial==3.5
+PySide6-Essentials==6.11.0
+pyqtgraph==0.14.0
+numpy==2.2.6; python_version < "3.11"
+numpy==2.4.6; python_version == "3.11"
+numpy==2.5.5; python_version >= "3.12"

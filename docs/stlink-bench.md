@@ -264,4 +264,13 @@ An identical request refreshes the lease without restarting the output.
 
 ## Host tool
 
-See `tools/daq_bench/README.md`.
+`tools/daq_bench/daq_bench.py` is the host side: command-line commands, a
+desktop UI (`ui`: PySide6 + pyqtgraph in the tool's own venv, created from
+`tools/daq_bench/requirements.txt` on first run) with a live chart of every
+channel, and a standard-library browser page (`ui --web`). The desktop UI
+charts every MCP3564R channel, the STM32 analog values, VDDA, the MCP3564R
+temperature and both DAC outputs' commanded level and readback (connector
+volts, with the STATUS set point drawn on them) over 10 s – 10 min windows
+with min/max-per-pixel decimation. It streams at 20 Hz by default, the
+maximum above; one SAMPLE frame is 323 bytes on the wire (28 ms at 115200
+8N1), so 20 Hz uses 56 % of the link. See `tools/daq_bench/README.md`.

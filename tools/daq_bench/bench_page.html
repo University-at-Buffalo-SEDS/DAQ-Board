@@ -237,7 +237,7 @@ function renderState() {
 
 function buildPicker() {
   const p = $("picker");
-  p.innerHTML = state.series.map(s => `<label><input type="checkbox" value="${esc(s.key)}" ${selected.has(s.key) ? "checked" : ""}> ${esc(s.label)}</label>`).join("");
+  p.innerHTML = state.series.map(s => `<label><input type="checkbox" value="${esc(s.key)}" ${selected.has(s.key) ? "checked" : ""}> ${esc(s.label)} (${esc(s.unit)})</label>`).join("");
   p.querySelectorAll("input").forEach(cb => cb.addEventListener("change", () => {
     if (cb.checked) selected.add(cb.value); else selected.delete(cb.value);
     try { localStorage.setItem("daqbench.sel", JSON.stringify([...selected])); } catch (e) {}

@@ -26,9 +26,28 @@ Port names and drivers:
 | macOS | `/dev/cu.usbmodem*` | none |
 | Windows | `COMx` | ST's STSW-LINK009 ST-Link driver |
 
-Requires Python 3.10+ and **pyserial** for a real board
-(`python3 -m pip install pyserial`). Everything else is the standard library;
-`--simulate` and the tests need no pyserial.
+## Installing
+
+Requires Python 3.10+. Nothing else to install by hand: like the board repos'
+`build.py`, `daq_bench.py` keeps its own virtual environment. The first run
+creates `tools/daq_bench/.venv` (with [uv](https://docs.astral.sh/uv/) when it
+is on PATH, else `python -m venv`), installs the pinned
+[requirements.txt](requirements.txt) into it (`uv pip install`, else pip:
+pyserial, PySide6-Essentials, pyqtgraph, numpy; about 300 MB on disk, the
+first install takes a minute without uv) and re-runs itself there. Later
+runs skip the install until `requirements.txt` changes (a hash is stored in
+the venv). `--no-venv` or `DAQ_BENCH_NO_VENV=1` uses the current Python
+instead; delete `tools/daq_bench/.venv` to rebuild it. The command-line
+commands, `ui --web` and `--simulate` need only the standard library (plus
+pyserial for a real port); the desktop UI needs the venv's packages.
+
+Per OS:
+
+| OS | Notes |
+|---|---|
+| Linux | glibc 2.34 or newer (Ubuntu 22.04+, Debian 12+, Fedora 35+) for the PySide6 6.11 wheels. Qt needs the usual desktop libraries (`libxkbcommon-x11-0`, `libxcb-cursor0` on X11; Wayland works too, or force X11 with `QT_QPA_PLATFORM=xcb`). |
+| macOS | macOS 13 or newer, Intel or Apple silicon (universal2 wheels). Use the python.org or Homebrew Python 3.10+; the first window may take a few seconds while macOS verifies the Qt libraries. |
+| Windows | Windows 10/11, x64 or arm64, Python from python.org or `winget install Python.Python.3.12`. Run `py tools\daq_bench\daq_bench.py ...`; the venv's interpreter is `tools\daq_bench\.venv\Scripts\python.exe`. Ctrl-C in the console closes the window and turns outputs off. |
 
 ## Command line
 
@@ -43,7 +62,8 @@ python3 $T --port /dev/ttyACM0 set-dac --channel 0 --volts 1.0             # Hol
 python3 $T --port /dev/ttyACM0 set-dac --channel 0 --volts 1.0 --hold 30   # Hold 30 s, then off.
 python3 $T --port /dev/ttyACM0 set-dac --channel 1 --volts 0.5 --hold 0    # Set once; the lease ends it.
 python3 $T --port /dev/ttyACM0 off                  # Both channels (or --channel N).
-python3 $T --port /dev/ttyACM0 ui                   # Web UI.
+python3 $T --port /dev/ttyACM0 ui                   # Desktop UI with live charts.
+python3 $T --port /dev/ttyACM0 ui --web             # Browser page instead (stdlib only).
 python3 $T --simulate <any command>                 # No hardware.
 ```
 
@@ -52,28 +72,89 @@ python3 $T --simulate <any command>                 # No hardware.
 4 protocol version mismatch. Channel 0 is OUT1/PA4, channel 1 OUT2/PA5. Ctrl-C
 or SIGTERM turns off every output the tool is holding.
 
-## Web UI
+## Desktop UI
 
-`daq_bench.py --port ... ui` serves a single page on
-`http://127.0.0.1:8765/` (`--http-port 0` picks a free port; it never listens
-on other interfaces) and opens a browser unless `--no-browser`. It shows:
+`daq_bench.py --port ... ui` (or `--simulate ui`) opens a native window
+(PySide6 + pyqtgraph) in the ground station's dark theme and colours. It
+streams at `--rate` (default 20 Hz, the firmware's maximum) and keeps
+`--history` seconds (default 600). Screenshot description: a status row of
+pills along the top (link, board uptime, frames ok/bad, network state, VDDA,
+MCP3564R temperature, Record CSV); the Charts tab fills the left with a grid
+of dark cards, one per channel, each with a coloured dot and name, the
+current value large with its unit, a live line chart (time axis in seconds
+before now, auto-scaled Y) and min / max / mean over the window underneath;
+the DAC panel on the right shows the bench-gate banner (green when the bench
+may drive the DAC, red with the reason when not) and one box per output.
 
-- every MCP3564R channel: pin volts, value, calibrated value with its unit,
-  valid / over-range flags and conversion age;
-- the 17 STM32 analog values, VDDA and the MCP3564R temperature;
-- each DAC channel: owner, active, off reason, setpoint, data-register volts,
-  ADC4 readback, code, last bench result and the keepalive;
-- a banner with the bench gate: why the DAC is locked (network up, flight
-  state, not built);
-- strip-chart plots of any selection of channels over 10–600 s;
-- DAC controls per channel: number box and slider limited to the board's
-  INFO limits, lease, Set and Off. A level outside the limits is refused in
-  the page with a message and is re-checked by the server before anything is
-  sent;
-- **Record CSV**: writes `daq_bench_YYYYmmdd_HHMMSS.csv` in `--record-dir`
-  (default: the current directory); an existing file is never overwritten.
+- **Channels**: every MCP3564R channel in engineering units (calibrated kg /
+  psi / V from the board) and, hidden by default, its pin volts; the 17 STM32
+  analog values (V / A); VDDA and the MCP3564R die temperature; for each DAC
+  output the commanded level and the ADC4 readback in P10 connector volts
+  with the **set point drawn dashed** on both charts, plus the pin-volt
+  data-register/readback values (hidden by default).
+- **Time window** 10 s / 30 s / 2 min / 10 min. Each chart is decimated to
+  the min and max of every pixel column, so spikes always show and a 10-minute
+  window (12 000 samples per channel) costs about the same to draw as 10 s.
+  Gaps in the stream and invalid samples break the line.
+- **Y axis**: auto-scaled to the window (including the DAC set point); per
+  card, `Y auto` → *Lock current range* or *Fixed range…*. A value outside a
+  fixed range is flagged "off scale".
+- **Pause** (or Space) freezes the charts while samples keep being buffered;
+  **Clear** drops the buffered samples; **Export CSV…** saves exactly the
+  rows in the current window (honouring Pause and Clear) in the `--csv` /
+  Record format.
+- **Channels…** shows/hides (tick) and reorders (drag) channels; ✕ on a card
+  hides it. **Overlay** draws all shown channels on one chart with a legend
+  table (now / min / max / unit), on a shared Y axis or each normalised to
+  0–100 % of its own window range. Colours follow the order of shown channels
+  and match between the two views. Order, visibility, fixed ranges, window
+  and view are remembered (Qt settings; `DAQ_BENCH_SETTINGS=file.ini`
+  overrides the location).
+- **Readings** tab: the MCP3564R table (flags, conversion age, code, pin
+  volts, value, calibrated) and the STM32 analog values. **Events** tab: the
+  link log, refusals in red.
+- **DAC** panel per output: owner, active / off reason, set point,
+  data-register and readback volts, code, last bench result, keepalive; a
+  level box and slider that only accept the board's INFO limits, lease, Set
+  and Off. Set is disabled, with the reason shown, while the bench gate is
+  closed. Refusals (host limit check, board result such as "refused: network
+  up") appear in red under the output.
+- **Record CSV** writes every sample from then on to
+  `daq_bench_YYYYmmdd_HHMMSS.csv` in `--record-dir` (never overwritten).
+- With `--simulate`, a "simulate CAN traffic" switch shows the network
+  lock-out.
 
-With `--simulate` a "simulate CAN traffic" switch shows the network lock-out.
+Serial I/O runs in a worker thread, so the window never waits on the link.
+Closing the window, Ctrl-C or SIGTERM turns every held output off; if the
+tool is killed, the board's lease turns them off.
+
+Performance, measured with `--simulate` at 20 Hz (the firmware's maximum)
+with 10 minutes already buffered (12 000 samples × 47 series), a 1600×1000
+window showing the 32 default cards (about 12 on screen), Qt's offscreen
+raster platform, Ryzen 9 7900X. Frames are redrawn only when something
+changed: at the stream rate for windows up to 30 s, a few times per pixel of
+scroll for longer ones (a 10-minute chart moves one pixel every ~2 s).
+Off-screen cards are not drawn. "Process" includes the simulator thread.
+
+| View | Window | Frames/s | GUI thread CPU | Process CPU |
+|---|---|---|---|---|
+| Per-channel cards | 30 s | 19 | 34 % | 55 % |
+| Per-channel cards | 10 min | 4 | 11 % | 17 % |
+| Overlay, 32 channels | 30 s | 18 | 23 % | 41 % |
+| Overlay, 32 channels | 10 min | 6 | 15 % | 23 % |
+| Paused | – | 0 | 10 % | 17 % |
+
+Memory is about 250 MB resident. The stream itself is far from the link's
+limit: a SAMPLE frame is 323 bytes, so 20 Hz uses 56 % of 115200 baud; the
+20 Hz cap is the firmware's (`STREAM_MAX_HZ`), not the UI's.
+
+## Web UI (`ui --web`)
+
+The standard-library alternative: `daq_bench.py --port ... ui --web` serves a
+single page on `http://127.0.0.1:8765/` (`--http-port 0` picks a free port;
+it never listens on other interfaces) and opens a browser unless
+`--no-browser`. It shows the same readings, DAC controls and gate banner,
+strip charts of any selection of channels over 10–600 s, and Record CSV.
 
 ## DAC rules (from the spec)
 
@@ -113,7 +194,11 @@ output looped back to SAR_IN1 and to the readback.
 | `bench_transport.py` | pyserial transport (lazy import) and loopback |
 | `bench_sim.py` | Firmware model and simulator transport |
 | `bench_client.py` | Requests, retries, streaming, DAC holds with keepalive |
-| `bench_web.py`, `bench_page.html` | Web UI server and page |
+| `bench_app.py` | UI-independent session: polling, history, series, CSV, DAC requests |
+| `bench_plot.py` | Plot data (numpy): column buffer, min/max decimation, stats |
+| `bench_qt.py` | Desktop UI (PySide6 + pyqtgraph), worker thread |
+| `bench_web.py`, `bench_page.html` | Browser UI (`ui --web`) |
+| `venv_bootstrap.py`, `requirements.txt` | The tool's venv (created on first run) and pinned packages |
 | `daq_bench.py` | Command line entry point |
 
 ## Tests
@@ -121,7 +206,14 @@ output looped back to SAR_IN1 and to the readback.
 ```sh
 python3 -m unittest discover -s tests -p 'test_daq_bench_tool.py'   # This tool (~2 s).
 python3 -m unittest discover -s tests -p 'test_bench_proto.py'      # Firmware C + codec interop.
+tools/daq_bench/.venv/bin/python -m unittest discover -s tests -p 'test_daq_bench_gui.py'
 ```
 
-Both run in the repository's host suite (`python3 -m unittest discover -s
-tests -p 'test_*.py'`) and need no hardware.
+All run in the repository's host suite (`python3 -m unittest discover -s
+tests -p 'test_*.py'`) and need no hardware. `test_daq_bench_gui.py` covers
+the min/max decimation, the plot buffer and a smoke test of the real window
+on Qt's offscreen platform (charts drawing, window switching, fixed range,
+DAC set/refusal, pause/clear/export, hide/reorder/overlay, outputs off on
+close); it skips without numpy/PySide6, so run it with the venv's Python
+(`.venv\Scripts\python.exe` on Windows). `DAQ_BENCH_SCREENSHOT_DIR=dir`
+saves its screenshots.

@@ -1,5 +1,8 @@
 """Host tool for the ST-Link bench link (tools/daq_bench): codec, simulator,
-client, CLI and web UI endpoints. No hardware and no pyserial needed."""
+client, CLI, the UI-independent session (bench_app), the venv bootstrap and
+the web UI endpoints. Standard library only: no hardware, pyserial or Qt
+(the desktop UI and its numpy plot code are in test_daq_bench_gui.py)."""
+import contextlib
 import io
 import json
 import math
@@ -22,7 +25,9 @@ import protocol as P  # noqa: E402
 from bench_client import BenchClient, BenchError  # noqa: E402
 from bench_sim import SimBoard, SimulatorTransport  # noqa: E402
 from bench_transport import LoopbackTransport  # noqa: E402
+import bench_app  # noqa: E402
 import bench_web  # noqa: E402
+import venv_bootstrap  # noqa: E402
 import daq_bench  # noqa: E402
 
 
@@ -409,6 +414,165 @@ class CliTests(unittest.TestCase):
             self.assertIn("--port is required", sys.stderr.getvalue())
         finally:
             sys.stderr = old
+
+
+class AppTests(unittest.TestCase):
+    """bench_app: rows, series, CSV export of a window, without a UI."""
+
+    def make_app(self, rows=0, start_ms=10_000, period_ms=50):
+        client, board, clock = sim()
+        app = bench_app.BenchApp(client, rate_hz=20, history_s=60, sim_board=board)
+        s = sample_fixture()
+        for i in range(rows):
+            s.uptime_ms = start_ms + i * period_ms
+            s.counter = i
+            app.add_sample(s)
+        return app
+
+    def test_series_cover_every_channel_with_units(self):
+        keys = {k["key"]: k for k in bench_app.series_keys({0: "kg", 6: "psi", 2: "V"})}
+        for ch in (0, 1, 2, 3, 4, 5, 6, 7, 9):
+            self.assertIn(f"mcp{ch}_cal", keys)
+            self.assertIn(f"mcp{ch}_pin", keys)
+        for name, unit in zip(P.ANALOG_NAMES, P.ANALOG_UNITS):
+            self.assertEqual(keys[name]["unit"], unit)
+        self.assertEqual(keys["mcp0_cal"]["unit"], "kg")
+        self.assertEqual(keys["mcp6_cal"]["unit"], "psi")
+        for c in (0, 1):
+            self.assertEqual(keys[f"dac{c}_cmd_v"]["setpoint"], f"dac{c}_set_v")
+            self.assertEqual(keys[f"dac{c}_rb_v"]["setpoint"], f"dac{c}_set_v")
+        self.assertEqual(bench_app.COLUMNS[:4], ["n", "host_time", "uptime_ms", "counter"])
+        self.assertEqual(len(set(bench_app.COLUMNS)), len(bench_app.COLUMNS))
+
+    def test_flatten_dac_connector_volts_and_setpoint(self):
+        row = bench_app.flatten(sample_fixture(), 2.0, [1.25, None])
+        self.assertEqual(row["dac0_cmd_v"], 2.0)
+        self.assertEqual(row["dac0_rb_v"], 0.998046875 * 2)
+        self.assertEqual(row["dac0_set_v"], 1.25)
+        self.assertIsNone(row["dac1_cmd_v"])
+        self.assertIsNone(row["dac1_set_v"])
+        self.assertIsNone(bench_app.flatten(sample_fixture())["dac0_cmd_v"])  # No INFO: no gain.
+
+    def test_live_rows_carry_the_status_setpoint(self):
+        client, board, clock = sim()
+        app = bench_app.BenchApp(client, rate_hz=20, sim_board=board)
+        app.start(poll_thread=False)
+        self.assertTrue(client.hold(0, 1.25).ok)
+        app.refresh_status()
+        for _ in range(40):
+            app.step(0.05)
+        row = app.history[-1]
+        self.assertAlmostEqual(row["dac0_set_v"], 1.25, places=5)
+        self.assertAlmostEqual(row["dac0_cmd_v"], 1.25, delta=0.002)
+        self.assertIsNone(row["dac1_set_v"])
+        client.close()
+
+    def test_history_after_returns_only_new_rows(self):
+        app = self.make_app(rows=50)
+        self.assertEqual([r["n"] for r in app.history_after(45)["rows"]], [46, 47, 48, 49, 50])
+        self.assertEqual(app.history_after(50)["rows"], [])
+        self.assertEqual(len(app.history_after(0)["rows"]), 50)
+        self.assertEqual(len(app.history_after(-5)["rows"]), 50)
+
+    def test_export_window_end_and_clear(self):
+        app = self.make_app(rows=200)  # 10.000 .. 19.950 s board uptime.
+        rows = app.export_rows(seconds=2)
+        self.assertEqual(rows[-1]["uptime_ms"], 19_950)
+        self.assertEqual(rows[0]["uptime_ms"], 18_000)  # (end - 2 s, end].
+        self.assertEqual(len(rows), 40)
+        rows = app.export_rows(seconds=1, end_ms=15_000)  # A paused view.
+        self.assertEqual((rows[0]["uptime_ms"], rows[-1]["uptime_ms"]), (14_050, 15_000))
+        rows = app.export_rows(seconds=600, after=190)  # Cleared after row 190.
+        self.assertEqual([r["n"] for r in rows], list(range(191, 201)))
+        self.assertEqual(len(app.export_rows()), 200)
+
+    def test_export_after_a_board_restart_keeps_the_new_time_base(self):
+        app = self.make_app(rows=20, start_ms=50_000)
+        s = sample_fixture()
+        for i in range(5):
+            s.uptime_ms = 100 + i * 50
+            app.add_sample(s)
+        rows = app.export_rows(seconds=600)
+        self.assertEqual([r["uptime_ms"] for r in rows], [100, 150, 200, 250, 300])
+
+    def test_csv_text_matches_the_recorder_format(self):
+        app = self.make_app(rows=3)
+        text = bench_app.csv_text(app.export_rows())
+        lines = text.splitlines()
+        self.assertEqual(lines[0].split(","), bench_app.CSV_COLUMNS)
+        self.assertEqual(len(lines), 4)
+        first = dict(zip(bench_app.CSV_COLUMNS, lines[1].split(",")))
+        self.assertEqual(first["uptime_ms"], "10000")
+        self.assertEqual(first["SAR_IN2"], "0.25")
+        self.assertEqual(first["dac1_out"], "")  # None -> empty cell.
+        host = float(first["host_time"])
+        self.assertLess(abs(host - app.history[0]["host_time"]), 0.001)
+        with tempfile.TemporaryDirectory() as d:
+            rec = bench_app.Recorder(Path(d) / "r.csv")
+            for r in app.history:
+                rec.write(r)
+            rec.close()
+            self.assertEqual((Path(d) / "r.csv").read_text().splitlines()[0], lines[0])
+
+
+class VenvBootstrapTests(unittest.TestCase):
+    def test_opt_outs(self):
+        self.assertTrue(venv_bootstrap.wants_venv(["ui"], environ={}))
+        self.assertFalse(venv_bootstrap.wants_venv(["--no-venv", "ui"], environ={}))
+        self.assertFalse(venv_bootstrap.wants_venv(["ui"], environ={"DAQ_BENCH_NO_VENV": "1"}))
+        self.assertFalse(venv_bootstrap.wants_venv(["ui"], environ={"DAQ_BENCH_IN_VENV": "1"}))
+
+    def test_requirements_are_pinned_and_hashed(self):
+        req = venv_bootstrap.REQUIREMENTS
+        self.assertEqual(req, TOOL / "requirements.txt")
+        names = set()
+        for line in req.read_text().splitlines():
+            line = line.split("#")[0].strip()
+            if not line:
+                continue
+            spec = line.split(";")[0].strip()
+            self.assertIn("==", spec, f"unpinned requirement: {line}")
+            names.add(spec.split("==")[0].lower())
+        self.assertEqual(names, {"pyserial", "pyside6-essentials", "pyqtgraph", "numpy"})
+        with tempfile.TemporaryDirectory() as d:
+            r = Path(d) / "r.txt"
+            r.write_text("a==1\n")
+            one = venv_bootstrap.requirements_digest(r)
+            r.write_text("a==2\n")
+            self.assertNotEqual(one, venv_bootstrap.requirements_digest(r))
+
+    def test_ensure_venv_installs_once_per_requirements(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as d:
+            venv, req = Path(d) / "venv", Path(d) / "req.txt"
+            req.write_text("pyserial==3.5\n")
+            py = venv_bootstrap.venv_python(venv)
+
+            def fake_run(cmd, check):
+                calls.append(cmd[:3])
+                if "venv" in cmd:
+                    py.parent.mkdir(parents=True)
+                    py.write_text("")
+
+            old = venv_bootstrap.subprocess.run
+            venv_bootstrap.subprocess.run = fake_run
+            try:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    venv_bootstrap.ensure_venv(venv, req, uv="uv")
+                    venv_bootstrap.ensure_venv(venv, req, uv="uv")
+                    self.assertEqual(calls, [["uv", "venv", "--quiet"], ["uv", "pip", "install"]])
+                    req.write_text("pyserial==3.5\nnumpy==2.5.5\n")
+                    venv_bootstrap.ensure_venv(venv, req, uv="uv")
+                    self.assertEqual(len(calls), 3)
+            finally:
+                venv_bootstrap.subprocess.run = old
+
+    def test_cli_accepts_no_venv_and_ui_modes(self):
+        a = daq_bench.parse_args(["--simulate", "--no-venv", "ui", "--web"])
+        self.assertTrue(a.web)
+        a = daq_bench.parse_args(["--simulate", "ui"])
+        self.assertFalse(a.web)
+        self.assertEqual(a.rate, P.STREAM_MAX_HZ)
 
 
 class WebTests(unittest.TestCase):
