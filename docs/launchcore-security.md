@@ -20,7 +20,7 @@ and `docs/migration.md` in the pinned checkout
 - `strings` on the bootloader binary tells them apart:
   `LAUNCHCORE-SIGNING-ED25519` or `LAUNCHCORE-NO-SIGN-BENCH-BUILD`.
 
-Verifier: Monocypher (`LAUNCHCORE_ED25519_BACKEND=monocypher`, about 13-17 ms per check at 160 MHz). Hashing hardware: the U585 CRC unit computes CRC-32 (`crc32_stm32.c`) and its HASH peripheral SHA-256 (`sha256_stm32_hal.c`, `LAUNCHCORE_HARDWARE_SHA256`), in the bootloader and the application; verify-at-boot of a 1 MiB image takes about 45-60 ms.
+Verifier: Monocypher (`LAUNCHCORE_ED25519_BACKEND=monocypher`, about 13-17 ms per check at 160 MHz). Hashing hardware: the U585 CRC unit computes CRC-32 in the bootloader (`crc32_stm32.c`; the application keeps the software CRC-32, see Sizes) and its HASH peripheral SHA-256 (`sha256_stm32_hal.c`, `LAUNCHCORE_HARDWARE_SHA256`) in the bootloader and the application; verify-at-boot of a 1 MiB image takes about 45-60 ms.
 
 ## Team key
 
@@ -82,9 +82,9 @@ The DAQ already had a 32 KiB bootloader region, so the layout is unchanged; the 
 | | Before (LaunchCore 2.x, `a2f9369`) | After (3.0) |
 | --- | --- | --- |
 | Bootloader | 10,200 B of 32,768 (31.1 %) | 22,056 B of 32,768 (67.3 %); no-sign 11,008 B |
-| Application | 941,544 B of 1,899,520 | 942,192 B of 1,899,520 (957,328 B free, 49.6 %) |
+| Application | 941,544 B of 1,899,520 | 941,576 B of 1,899,520 (957,944 B free, 49.6 %) |
 
-The application grew by 648 B (the CRC-unit backend replaces the software CRC-32).
+The application keeps LaunchCore's software CRC-32 and is within a few bytes of its 2.x size. An application built with the CRC-unit backend (`crc32_stm32.c`, about +0.6 KB) failed the full-bay network simulation on Valve: the backend masks interrupts while it borrows the CRC unit that `Core/Src/board_crc32.c` uses for SEDSnet frames, and Valve then dropped CAN TX frames (14 rejections) and ThreadX's check of its data-acquisition thread stack failed in 4 of 5 runs. With the software CRC-32 in the application there were no rejections and that check failed in 1 of 8 runs (0 of 2 for the 2.x firmware); the remaining failure is a write into that stack array (the watermark stays at 2.9 KB free) and is an open item for the Valve firmware. The application only checks metadata and persistent records, so the software CRC costs nothing measurable; the bootloader, which checks the whole image on every boot, uses the CRC unit.
 
 ## Provisioning
 
