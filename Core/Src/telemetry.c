@@ -1,4 +1,8 @@
 #include "board_clock_us.h"
+#include "sedsnet_link_estimate.h"
+/* CAN nominal bit rate: PLL2P 96 MHz / prescaler 9 / (1 + 1 + 1) tq: the fill CAN-FD bus,
+ * frames without bit-rate switch (main.c MX_FDCAN1_Init, hal_msp PLL2). */
+#define BOARD_CAN_NOMINAL_BIT_RATE 3555555U
 #include "can_tx_queue.h"
 #include "board_commissioning.h"
 
@@ -859,6 +863,13 @@ static SedsResult init_telemetry_router_locked(void) {
     printf("Error: failed to add CAN side: %ld\r\n", (long)g_can_side_id);
     g_can_side_id = -1;
   }
+  if (g_can_side_id >= 0) {
+    /* SEDSnet 9 path scheduling: the CAN link's rate and one-way latency
+     * (sedsnet_link_estimate.h); measurement refines both. */
+    (void)seds_router_set_side_link_estimate(
+        r, g_can_side_id, SEDSNET_LINK_CAN_FD_RATE_BPS(BOARD_CAN_NOMINAL_BIT_RATE),
+        SEDSNET_LINK_CAN_LATENCY_US);
+  }
 #endif
 
 #ifdef TELEMETRY_BOARD_LINK_UART
@@ -868,6 +879,12 @@ static SedsResult init_telemetry_router_locked(void) {
   if (board_link_side_id < 0) {
     printf("Error: failed to add board-link UART side: %ld\r\n", (long)board_link_side_id);
     g_board_link_side_id = -1;
+  }
+  if (board_link_side_id >= 0) {
+    /* USART1 at 115200 baud 8N1 (main.c MX_USART1_UART_Init). */
+    (void)seds_router_set_side_link_estimate(r, board_link_side_id,
+                                             SEDSNET_LINK_UART_RATE_BPS(115200U),
+                                             SEDSNET_LINK_UART_LATENCY_US);
   }
 #endif
 

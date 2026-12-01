@@ -8,6 +8,16 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
 
 include("${CMAKE_CURRENT_LIST_DIR}/sedsnet_profile.cmake")
 set(SEDSNET_EMBEDDED_BUILD ON CACHE BOOL "Build SEDSNet for an embedded target" FORCE)
+# SEDSnet 9 multipath scheduling learns each side's one-way latency, drain
+# rate, loss and RX liveness (about 3.5 KB of flash). The sides' links are
+# also declared (seds_router_set_side_link_estimate) where they are created.
+set(SEDSNET_PATH_ESTIMATION ON CACHE BOOL
+    "Measure link latency/rate/loss/liveness for SEDSnet multipath scheduling" FORCE)
+# No packet FEC on this CAN-only board (the embedded default): the CAN link
+# rarely loses frames. Repairs a peer sends are dropped.
+set(SEDSNET_FEC OFF CACHE BOOL "" FORCE)
+set(SEDSNET_FEC_XOR OFF CACHE BOOL "" FORCE)
+set(SEDSNET_FEC_DECODE_XOR OFF CACHE BOOL "" FORCE)
 # The U585 has room to optimize the router for throughput instead of code size.
 set(SEDSNET_ENV_CARGO_PROFILE_RELEASE_EMBEDDED_OPT_LEVEL "3" CACHE STRING "" FORCE)
 set(SEDSNET_ENABLE_CRYPTOGRAPHY ON CACHE BOOL
