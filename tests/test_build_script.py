@@ -267,7 +267,8 @@ class OtaBuildScriptTests(unittest.TestCase):
                 return selected_cfg.build_dir / "TestBoard.elf", selected_cfg.build_dir / "TestBoard.bin"
 
             ui = mock.Mock()
-            with mock.patch.object(build, "configure_and_build", side_effect=fake_build):
+            with mock.patch.object(build, "configure_and_build", side_effect=fake_build), \
+                 mock.patch.object(build, "sign_application_image", return_value=False):
                 artifact = build.build_selected_artifact(
                     ui, cfg, "ota", None, None, False
                 )
@@ -308,6 +309,7 @@ class OtaBuildScriptTests(unittest.TestCase):
                 Path(command[command.index("--output")+1]).write_bytes(b"delta package")
                 return build.subprocess.CompletedProcess(command, 0, stdout="", stderr="")
             with mock.patch.object(build, "configure_and_build", side_effect=configured_build), \
+                 mock.patch.object(build, "sign_application_image", return_value=False), \
                  mock.patch.object(build.subprocess, "run", side_effect=delta) as called:
                 artifact = build.build_selected_artifact(mock.Mock(), cfg, "ota", str(baseline), None, False)
             self.assertEqual(called.call_count, 1)

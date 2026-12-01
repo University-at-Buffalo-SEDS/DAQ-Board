@@ -37,6 +37,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Optional
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "cmake"))
+import launchcore_signing  # noqa: E402  (cmake/launchcore_signing.py)
+
 
 # ---------------------------
 # UI / formatting (emoji-safe)
@@ -434,9 +437,18 @@ class BuildConfig:
     watchdog: bool = True
     network_rate_hz: Optional[int] = None
 
+    signing_args: Optional[argparse.Namespace] = None
+
     @property
     def build_dir(self) -> Path:
         return self.repo_root / "build" / self.build_subdir
+
+    def signing_plan(self) -> "launchcore_signing.SigningPlan":
+        # Read at build time: `test --all` sets SEDS_FIRMWARE_SIM_TEST after parsing.
+        try:
+            return launchcore_signing.plan_from_args(self.signing_args or argparse.Namespace())
+        except ValueError as error:
+            raise FriendlyError(str(error)) from None
 
 
 def clean_build(ui: UI, repo_root: Path, build_subdir: str | None = None) -> None:
@@ -460,6 +472,8 @@ def configure(ui: UI, cfg: BuildConfig) -> None:
     telemetry_flag = f"-DENABLE_TELEMETRY={'ON' if cfg.telemetry else 'OFF'}"
     watchdog_flag = f"-DENABLE_BOARD_WATCHDOG={'ON' if cfg.watchdog else 'OFF'}"
     simulator_flag = f"-DSEDS_FIRMWARE_SIM_TEST={'ON' if os.environ.get('SEDS_FIRMWARE_SIM_TEST') == '1' else 'OFF'}"
+    signing = cfg.signing_plan()
+    ui.say("info", f"LaunchCore signing: {signing.describe()}")
 
     run(ui, [
         "cmake",
@@ -475,6 +489,7 @@ def configure(ui: UI, cfg: BuildConfig) -> None:
         "-DSEDSNET_COMPACT_PACKET_COMPRESSION=OFF",
         telemetry_flag,
         simulator_flag,
+        *signing.cmake_args(cfg.repo_root),
         "-DENABLE_TELEMETRY_CAN_BUS=ON",
         "-DENABLE_TELEMETRY_BOARD_LINK_UART=OFF",
         "-S", str(cfg.repo_root),
@@ -623,6 +638,38 @@ def _cache_value(cache: Path, key: str) -> Optional[str]:
     return None
 
 
+def launchcore_source_dir(cfg: BuildConfig) -> Path:
+    configured = _cache_value(
+        cfg.build_dir / "CMakeCache.txt", "FETCHCONTENT_SOURCE_DIR_SEDSLAUNCHCORE"
+    )
+    return Path(configured) if configured else cfg.build_dir / "_deps" / "sedslaunchcore-src"
+
+
+def sign_application_image(ui: UI, cfg: BuildConfig, app_image: Path, factory: bool = False) -> bool:
+    """Sign the packaged image for the configured bootloader (no-op for --no-sign);
+    with factory=True also rebuild the factory image until it holds the signed
+    image (only mkfactory runs again, unless the build relinks the application)."""
+    def rebuild() -> None:
+        run(ui, ["cmake", "--build", str(cfg.build_dir), "--target", "factory-image"],
+            cwd=cfg.repo_root)
+    try:
+        return launchcore_signing.sign_and_package(
+            ui.say, cfg.signing_plan(), cfg.repo_root, cfg.build_dir,
+            launchcore_source_dir(cfg), app_image,
+            rebuild_factory=rebuild if factory else None,
+            factory=cfg.build_dir / f"{cfg.project_name}.factory.bin",
+            slot_offset=board_macro(cfg.repo_root, "SLOT_A_BASE") -
+                        board_macro(cfg.repo_root, "INTERNAL_FLASH_BASE"))
+    except subprocess.CalledProcessError as error:
+        raise FriendlyError(
+            f"Signing {app_image.name} failed (exit {error.returncode}).\n"
+            "Give the team key passphrase at the prompt, with --passphrase-fd/--passphrase-file, "
+            "or remember it with LaunchCore's tools/launchcore_keys.py remember; "
+            "bench builds can use --no-sign.") from None
+    except RuntimeError as error:
+        raise FriendlyError(str(error)) from None
+
+
 def build_selected_artifact(
     ui: UI,
     cfg: BuildConfig,
@@ -652,6 +699,9 @@ def build_selected_artifact(
     app_image = cfg.build_dir / f"{cfg.project_name}.launchcore.img"
     if not app_image.is_file():
         raise FriendlyError(f"Packaged LaunchCore application was not produced: {app_image}")
+    # The factory image embeds the packaged application: it is rebuilt from
+    # the signed image.
+    sign_application_image(ui, cfg, app_image, factory=kind == "factory")
     slot_base = board_macro(cfg.repo_root, "SLOT_A_BASE")
     if kind == "firmware":
         ui.say("ok", f"Firmware image: {app_image} (flash at 0x{slot_base:08X})")
@@ -682,11 +732,7 @@ def build_selected_artifact(
         shutil.copy2(app_image, output)
         ui.say("ok", f"Built full-image recovery OTA: {output}")
         return BuiltArtifact("ota-recovery", output, "", elf)
-    configured_launchcore = _cache_value(
-        cfg.build_dir / "CMakeCache.txt", "FETCHCONTENT_SOURCE_DIR_SEDSLAUNCHCORE"
-    )
-    launchcore_source = (Path(configured_launchcore) if configured_launchcore else
-                         cfg.build_dir / "_deps" / "sedslaunchcore-src")
+    launchcore_source = launchcore_source_dir(cfg)
     delta_tool = launchcore_source / "tools" / "mkdelta.py"
     if not delta_tool.is_file():
         raise FriendlyError(f"LaunchCore delta tool was not fetched: {delta_tool}")
@@ -1008,6 +1054,7 @@ def make_parser() -> argparse.ArgumentParser:
         sp.add_argument("--ota-base",
                         help="Override the automatic previous-build OTA baseline.")
         sp.add_argument("--ota-output", help="Output path for the generated OTA delta.")
+        launchcore_signing.add_arguments(sp)
         sp.add_argument("--force-delta", action="store_true",
                         help="Keep a delta even when LaunchCore estimates a full image is smaller.")
 
@@ -1091,6 +1138,7 @@ def build_cfg_from_args(ui: UI, args: argparse.Namespace) -> BuildConfig:
         build_subdir=build_subdir,
         project_name=project_name,
         artifact=args.artifact,
+        signing_args=args,
     )
 
 
