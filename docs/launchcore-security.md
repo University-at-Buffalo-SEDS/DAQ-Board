@@ -1,7 +1,7 @@
 # LaunchCore 3.0 security model
 
 DAQ-Board runs the SEDS LaunchCore 3.0 security model (LaunchCore
-`5fc15d9`, pinned in `cmake/launchcore_stm32.cmake`): the bootloader checks an Ed25519
+3.0.0, `125b7db`, pinned in `cmake/launchcore_stm32.cmake`): the bootloader checks an Ed25519
 signature on every application image it installs or boots, and trusts only
 the team signing key. LaunchCore's own documents describe the model in full:
 `docs/security_model.md`, `docs/key_management.md`, `docs/provisioning.md`
@@ -109,7 +109,7 @@ for example taken from the end of the delta region), add the region to the
 flash profile, and register the provisioned key at startup with
 `launchcore_provision_get(LAUNCHCORE_PROVISION_TAG_E2E_KEY, ...)`.
 
-## Factory flash, adoption and recovery (LaunchCore `5fc15d9`)
+## Factory flash, adoption and recovery (LaunchCore 3.0.0)
 
 On 2026-11-30 a DAQ factory flash left the board in the bootloader: the factory
 image's sequence-1 metadata record in metadata0 lost to a sequence-174 record
