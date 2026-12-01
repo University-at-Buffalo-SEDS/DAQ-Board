@@ -11,7 +11,8 @@ MEMORY
 }
 _estack = ORIGIN(RAM) + LENGTH(RAM);
 _Min_Heap_Size = 0;
-_Min_Stack_Size = 0x800;
+/* Ed25519 verification (Monocypher, ~2 KiB) on top of the validation chunk. */
+_Min_Stack_Size = 0x2000;
 SECTIONS {
  .isr_vector : { . = ALIGN(4); KEEP(*(.isr_vector)); . = ALIGN(4); } > FLASH :text
  .text : { . = ALIGN(4); *(.text .text*) *(.rodata .rodata*) *(.glue_7 .glue_7t) KEEP(*(.init)) KEEP(*(.fini)) . = ALIGN(4); _etext = .; } > FLASH :text

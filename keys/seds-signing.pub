@@ -1,0 +1,4 @@
+# LaunchCore Ed25519 signing public key (not secret; commit it).
+# label: SEDS team signing key
+# key id: 0x8c831a93  fingerprint: SHA256:931a838c8477e3bccb9dcf49d8ff39c3
+ed25519:0f81c055199310fd22669e724da30bff0672cf4b9f9647d0472ea01ed528cdfe
