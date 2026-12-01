@@ -52,7 +52,11 @@ typedef enum {
   DAQ_DAC_RESULT_HARDWARE_ERROR = 4,
   DAQ_DAC_RESULT_NOT_READY = 5,
   /* Arbitrary: no verified table with the commanded length and CRC. */
-  DAQ_DAC_RESULT_TABLE_MISMATCH = 6
+  DAQ_DAC_RESULT_TABLE_MISMATCH = 6,
+  /* The requested signal leaves DAQ_DAC_MIN_V..DAQ_DAC_MAX_V; nothing changed. */
+  DAQ_DAC_RESULT_OUT_OF_RANGE = 7,
+  /* ST-Link bench request while the network is up: the network owns the DAC. */
+  DAQ_DAC_RESULT_REFUSED_NETWORK = 8
 } daq_dac_result_t;
 
 typedef enum {
@@ -61,8 +65,17 @@ typedef enum {
   DAQ_DAC_OFF_FLIGHT_STATE = 2,
   DAQ_DAC_OFF_ABORT = 3,
   DAQ_DAC_OFF_LEASE = 4,      /* No GS keepalive: link loss. */
-  DAQ_DAC_OFF_HARDWARE = 5
+  DAQ_DAC_OFF_HARDWARE = 5,
+  DAQ_DAC_OFF_NETWORK = 6     /* Bench output stopped: the network came up. */
 } daq_dac_off_reason_t;
+
+/* Who started a channel's output. The network (GroundStation) always has
+ * priority; the ST-Link bench link may drive a DC level only while the
+ * network is down (docs/stlink-bench.md). */
+typedef enum {
+  DAQ_DAC_OWNER_NETWORK = 0,
+  DAQ_DAC_OWNER_BENCH = 1
+} daq_dac_owner_t;
 
 #define DAQ_DAC_CLAMP_OFFSET 0x01U
 #define DAQ_DAC_CLAMP_AMPLITUDE 0x02U
@@ -135,6 +148,7 @@ typedef struct {
   uint8_t last_result;
   uint8_t off_reason;
   uint8_t configured; /* config holds a last-applied configuration. */
+  uint8_t owner;      /* daq_dac_owner_t of the running output. */
   daq_dac_config_t config;   /* Clamped request; identical requests refresh. */
   float actual_frequency_hz;
   float update_hz;
@@ -150,6 +164,9 @@ typedef struct {
   /* Bit c: channel c changed (activity, configuration or result) since the
    * last daq_dac_take_changes(). Drives status and SD event logging. */
   uint8_t changed;
+  /* Set by the owner before each tick: any SEDSnet traffic seen recently.
+   * Bench outputs stop and bench requests are refused while it is set. */
+  uint8_t network_up;
 } daq_dac_ctrl_t;
 
 typedef enum {
@@ -195,8 +212,24 @@ int daq_dac_command_decode(const uint8_t *payload, size_t len, daq_dac_command_t
 /* Encodes exactly DAQ_DAC_COMMAND_BYTES (host tests and the simulator). */
 void daq_dac_command_encode(const daq_dac_command_t *cmd, uint8_t out[DAQ_DAC_COMMAND_BYTES]);
 
-/* Clamps a request to the output range; returns the clamp flags. */
+/* DAQ_DAC_RESULT_OK when every level the request can play lies within
+ * DAQ_DAC_MIN_V..DAQ_DAC_MAX_V (DC: the offset; other waves: offset -/+
+ * amplitude with amplitude >= 0), else DAQ_DAC_RESULT_OUT_OF_RANGE, or
+ * DAQ_DAC_RESULT_BAD_REQUEST for a non-finite value. */
+daq_dac_result_t daq_dac_check_range(const daq_dac_command_t *cmd);
+
+/* Clamps a request's timing parameters (and, as a second layer behind
+ * daq_dac_check_range, its levels) to the output range; returns the clamp
+ * flags. */
 uint8_t daq_dac_clamp(const daq_dac_command_t *cmd, daq_dac_config_t *cfg);
+
+/* Write-level guard: the code window that keeps the pin inside
+ * DAQ_DAC_MIN_V..DAQ_DAC_MAX_V for the actual reference vref_v (the measured
+ * VDDA; a non-finite or implausible value uses DAQ_DAC_VREF_V), intersected
+ * with DAQ_DAC_CODE_LO..DAQ_DAC_CODE_HI. Returns 0, or -1 if empty. */
+int daq_dac_guard_window(float vref_v, uint16_t *lo, uint16_t *hi);
+/* Clamps codes[0..n-1] into lo..hi in place; returns how many changed. */
+uint32_t daq_dac_guard_codes(uint16_t *codes, size_t n, uint16_t lo, uint16_t hi);
 
 uint16_t daq_dac_volts_to_code(float volts);
 float daq_dac_code_to_volts(uint32_t code);
@@ -238,7 +271,17 @@ daq_dac_result_t daq_dac_ctrl_command(daq_dac_ctrl_t *ctrl, const daq_dac_comman
                                       const daq_dac_table_t *table, bool has_state, uint8_t state,
                                       uint32_t now_ms, uint8_t actions[DAQ_DAC_CHANNELS]);
 
-/* Periodic safety check: flight state and lease expiry. */
+/* ST-Link bench request (DC or off only). Accepted only while
+ * ctrl->network_up is clear and the flight state is unknown, Startup or
+ * Idle; a network-owned output is never touched. Same range check. */
+daq_dac_result_t daq_dac_ctrl_bench(daq_dac_ctrl_t *ctrl, const daq_dac_command_t *cmd,
+                                    bool has_state, uint8_t state, uint32_t now_ms,
+                                    uint8_t actions[DAQ_DAC_CHANNELS]);
+/* Bench gate on its own (status reporting). */
+daq_dac_result_t daq_dac_bench_gate(bool network_up, bool has_state, uint8_t state);
+
+/* Periodic safety check: flight state, lease expiry and, for bench
+ * outputs, the network coming up. */
 void daq_dac_ctrl_tick(daq_dac_ctrl_t *ctrl, bool has_state, uint8_t state, uint32_t now_ms,
                        uint8_t actions[DAQ_DAC_CHANNELS]);
 /* Unconditional off for every active channel (abort, state change, fault). */

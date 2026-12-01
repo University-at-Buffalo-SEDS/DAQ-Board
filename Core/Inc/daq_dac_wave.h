@@ -38,15 +38,27 @@ typedef enum {
 #define DAQ_DAC_FLAGS_KNOWN (DAQ_DAC_FLAG_RAMP_DOWN | DAQ_DAC_FLAG_LOG_SWEEP)
 
 #define DAQ_DAC_CODE_MAX 4095U
-/* LQFP64 has no VREF+ pin: VREF+ is VDDA (+3V3A). With the output buffer on,
- * the datasheet linear output range is 0.2 V .. VREF+ - 0.2 V. */
+/* LQFP64 has no VREF+ pin: VREF+ is VDDA (+3V3A), nominally 3.3 V. Tables are
+ * computed against the nominal value so the station can reproduce them bit
+ * for bit; the write-level guard (daq_dac_guard_window) re-checks against
+ * the measured VDDA. */
 #define DAQ_DAC_VREF_V 3.3
-#define DAQ_DAC_MIN_V 0.20
-#define DAQ_DAC_MAX_V 3.10
-/* daq_dac_wave_volts_to_code(DAQ_DAC_MIN_V / DAQ_DAC_MAX_V): the only codes
- * an uploaded table may contain. */
-#define DAQ_DAC_CODE_LO 248U
-#define DAQ_DAC_CODE_HI 3847U
+/* Output limit at the DAC pin, chosen to protect the analog inputs a DAC
+ * output can be looped into (docs/dac-validation.md). Every request outside
+ * it is refused (DAQ_DAC_RESULT_OUT_OF_RANGE); nothing ever writes a code
+ * outside DAQ_DAC_CODE_LO..DAQ_DAC_CODE_HI. Note: with the buffer on, the
+ * datasheet's specified-accuracy range starts at 0.2 V, so 0.10-0.20 V
+ * settings may read a few millivolts off. */
+#define DAQ_DAC_MIN_V 0.10
+#define DAQ_DAC_MAX_V 2.00
+/* Request tolerance: float32 sums such as 1.9f + 0.1f may land a fraction of
+ * a microvolt past a limit; this is far below one code (0.81 mV). */
+#define DAQ_DAC_LIMIT_TOLERANCE_V 1e-6
+/* The only codes the DAC ever plays: the smallest code at or above
+ * DAQ_DAC_MIN_V, ceil(0.10 * 4095 / 3.3) = 125 (0.1007 V), and the largest
+ * at or below DAQ_DAC_MAX_V, floor(2.00 * 4095 / 3.3) = 2481 (1.9993 V). */
+#define DAQ_DAC_CODE_LO 125U
+#define DAQ_DAC_CODE_HI 2481U
 
 /* Trigger timers (TIM7 on APB1, TIM15 on APB2) run at 160 MHz on this board. */
 #define DAQ_DAC_TIMER_CLOCK_HZ 160000000U
@@ -98,7 +110,8 @@ typedef struct {
 double daq_dac_wave_sin_turns(double x);
 /* Unit shape (-1..1) of a periodic waveform at phase x in [0, 1). */
 double daq_dac_wave_unit(uint8_t waveform, uint8_t flags, uint16_t duty_q16, double x);
-/* floor(v * 4095 / 3.3 + 0.5) saturated to 0..4095 (NaN and v <= 0 give 0). */
+/* floor(v * 4095 / 3.3 + 0.5) saturated to DAQ_DAC_CODE_LO..DAQ_DAC_CODE_HI
+ * (NaN gives DAQ_DAC_CODE_LO): no table can hold a code outside the limit. */
 uint16_t daq_dac_wave_volts_to_code(double volts);
 double daq_dac_wave_code_to_volts(uint32_t code);
 

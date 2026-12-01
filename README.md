@@ -140,6 +140,42 @@ profiles long-running traffic, and verifies linked discovery, synchronization,
 managed variables, and command/ACK traffic.
 
 
+## DAC output limit
+
+The DAC1 signal generator ([dac-validation.md](docs/dac-validation.md)) is
+limited to **0.10–2.00 V at the DAC pin** (codes 125–2481 of 4095 at the
+nominal 3.3 V VDDA) so it cannot damage the analog inputs it is looped into.
+After the planned x2 buffer rework, P10 carries twice that (0.20–4.00 V).
+
+- A request whose levels leave the limit (DC level, or offset -/+ amplitude
+  for any waveform) is **refused** with result 7 (`OUT_OF_RANGE`) and the
+  output is left unchanged. GroundStation and the ST-Link bench tool refuse
+  such requests before sending them.
+- The volts-to-code conversion saturates to 125–2481, so no table can hold an
+  out-of-range code.
+- A last-resort guard where the firmware writes the DAC clamps every code
+  into the window that keeps the pin within the limit for the **measured**
+  VDDA (a lifted +3V3A lowers the top code). It should never act; if it
+  does, `g_daq_dac_guard_clamps` counts it and `DAQ_DAC_STATUS` flag bit 3 is
+  set.
+- At boot, reset and whenever no one drives it, the DAC is disabled: the pin
+  is high impedance and the 1 MOhm pulldown holds it at 0 V. This is safer
+  than driving 0.10 V.
+- Change the limit only in `Core/Inc/daq_dac_wave.h` (`DAQ_DAC_MIN_V`,
+  `DAQ_DAC_MAX_V`, `DAQ_DAC_CODE_LO`, `DAQ_DAC_CODE_HI`), together with
+  GroundStation's `backend/src/daq_dac/model.rs` and `waveform.rs`.
+
+## ST-Link bench link
+
+With only an ST-Link plugged in (no CAN network), `tools/daq_bench` reads every
+ADC channel (MCP3564R codes, pin volts, load-cell raw and calibrated values,
+STM32 analog inputs, VDDA) and sets DC levels on the DAC within the same
+limit. It uses the STLINK-V3 virtual COM port on J4 (USART1, 115200 8N1); the
+firmware stays silent until the tool talks to it. The network always has
+priority: the bench may drive the DAC only after 3 s without CAN traffic, and
+any CAN traffic turns bench outputs off. See
+[stlink-bench.md](docs/stlink-bench.md) and `tools/daq_bench/README.md`.
+
 ## Regenerating with STM32CubeMX
 
 Open the checked-in `.ioc` file and generate with the CMake toolchain. Keep user

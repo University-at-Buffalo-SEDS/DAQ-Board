@@ -21,6 +21,7 @@
 #include "daq_median.h"
 #include "daq_channel_stats.h"
 #include "daq_over_range.h"
+#include "daq_bench_link.h"
 #include <string.h>
 #include <math.h>
 TX_THREAD daq_thread;
@@ -253,6 +254,21 @@ static uint16_t daq_drain_ext_adc(daq_snapshot_t *snapshot,
       if (stats >= 0 && over == 0)
         daq_channel_stats_add(&g_daq_stats[stats], channel == 9U || channel < 2U ? raw : corrected,
                               (uint32_t)sample.monotonic_ms);
+      /* The SD record's calibrated value: over-range marker, chamber psi,
+       * KG50/KG1000 calibration, or connector volts. */
+      const float calibrated = over != 0 ? marker : daq_chamber_is_channel(channel) ? daq_chamber_pressure_psi(corrected) : channel > 1U ? corrected : channel == 1U
+          ? daq_calibration_apply_kg50(calibration, corrected)
+          : calibration->kg1000_slope * corrected + calibration->kg1000_intercept;
+      const float record_raw = daq_chamber_is_channel(channel) && over == 0 ? corrected
+          : daq_chamber_is_channel(channel) ? mcp3564r_connector_voltage(channel, sample.voltage_v) : raw;
+#ifdef DAQ_BENCH_LINK
+      /* ST-Link bench host attached: keep the latest conversion per channel. */
+      if (DAQ_BENCH_CAPTURING())
+        daq_bench_note_mcp(channel, (uint8_t)(1U | (over > 0 ? 2U : 0U) | (over < 0 ? 4U : 0U)),
+                           daq_chamber_is_channel(channel) ? 2U : channel < 2U ? 1U : 0U,
+                           sample.code, sample.voltage_v, record_raw, calibrated,
+                           sample.temperature_c, (uint32_t)sample.monotonic_ms);
+#endif
       if (records != NULL)
       {
         records[count].channel = channel;
@@ -264,13 +280,10 @@ static uint16_t daq_drain_ext_adc(daq_snapshot_t *snapshot,
         records[count].over_range = over;
         /* Over range: raw_value stays the linear conversion of the code, so
          * nothing is lost; calibrated_value is the +/-inf marker. */
-        records[count].raw_value = daq_chamber_is_channel(channel) && over == 0 ? corrected
-            : daq_chamber_is_channel(channel) ? mcp3564r_connector_voltage(channel, sample.voltage_v) : raw;
+        records[count].raw_value = record_raw;
         records[count].adc_temperature_c = sample.temperature_c;
         records[count].adc_temperature_code = sample.temperature_code;
-        records[count].calibrated_value = over != 0 ? marker : daq_chamber_is_channel(channel) ? daq_chamber_pressure_psi(corrected) : channel > 1U ? corrected : channel == 1U
-            ? daq_calibration_apply_kg50(calibration, corrected)
-            : calibration->kg1000_slope * corrected + calibration->kg1000_intercept;
+        records[count].calibrated_value = calibrated;
       }
       if (sample.code != 0) g_daq_nonzero_raw_sample_count++;
       if (over == 0)
@@ -816,6 +829,20 @@ void daq_thread_entry(ULONG initial_input)
 #if (DISABLE_SD_CARD == 0U)
     sd_card_capture_release(capture);
 #endif
+#ifdef DAQ_BENCH_LINK
+    if (DAQ_BENCH_CAPTURING() && snapshot.analog_sample_fresh)
+    {
+      float analog[17];
+      memcpy(analog, snapshot.analog_inputs_v, sizeof(snapshot.analog_inputs_v));
+      memcpy(&analog[8], snapshot.current_sense_v, sizeof(snapshot.current_sense_v));
+      memcpy(&analog[10], snapshot.current_sense_a, sizeof(snapshot.current_sense_a));
+      memcpy(&analog[12], snapshot.power_monitor_v, sizeof(snapshot.power_monitor_v));
+      analog[14] = snapshot.input_voltage_v;
+      analog[15] = snapshot.input_current_a;
+      analog[16] = snapshot.adc1_aux_v;
+      daq_bench_note_analog(analog);
+    }
+#endif
 
     stage_started = daq_profile_stage(2U, stage_started);
     (void)daq_board_ext_adc_start_dma();
@@ -951,6 +978,10 @@ UINT create_daq_thread(void)
                             (TX_TIMER_TICKS_PER_SECOND * DAQ_IO_THREAD_SLICE_MS + 999U) / 1000U,
                             TX_AUTO_START);
   if (status != TX_SUCCESS) return status;
+#ifdef DAQ_BENCH_LINK
+  status = daq_bench_link_create();
+  if (status != TX_SUCCESS) return status;
+#endif
 #ifdef TELEMETRY_ENABLED
   status = tx_thread_create(&g_network_thread, "Live sensor network", daq_network_thread_entry, 0U,
                             g_network_stack, sizeof(g_network_stack), DAQ_IO_THREAD_PRIORITY,

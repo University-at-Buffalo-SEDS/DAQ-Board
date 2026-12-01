@@ -47,28 +47,28 @@ class WaveformAndClampTests(unittest.TestCase):
         run_c(self, CONTROL + r'''
 int main(void){
   uint16_t t[DAQ_DAC_ARB_LEN_MAX]; daq_dac_plan_t p; daq_dac_config_t c;
-  /* Codes round to nearest and saturate at both ends (NaN is 0). */
-  assert(daq_dac_volts_to_code(0.0f)==0&&daq_dac_volts_to_code(-1)==0&&daq_dac_volts_to_code(NAN)==0);
-  assert(daq_dac_volts_to_code(3.3f)==4095&&daq_dac_volts_to_code(9)==4095);
+  /* Codes round to nearest and saturate at the output limit (NaN is the low end). */
+  assert(daq_dac_volts_to_code(0.0f)==DAQ_DAC_CODE_LO&&daq_dac_volts_to_code(-1)==DAQ_DAC_CODE_LO&&daq_dac_volts_to_code(NAN)==DAQ_DAC_CODE_LO);
+  assert(daq_dac_volts_to_code(3.3f)==DAQ_DAC_CODE_HI&&daq_dac_volts_to_code(9)==DAQ_DAC_CODE_HI&&daq_dac_volts_to_code(INFINITY)==DAQ_DAC_CODE_HI);
   /* Table maths is double: 1.65 V is code 2048, the float 1.65f just below it. */
   assert(daq_dac_wave_volts_to_code(1.65)==2048&&daq_dac_volts_to_code(1.65f)==2047);
   /* Sine at 10 Hz: 256 samples x 10 Hz = 2560 S/s, exactly 62500 counts of 160 MHz. */
-  daq_dac_command_t k=cmd(0,1,DAQ_DAC_WAVE_SINE,1.0f,1.6f,10.0f);
+  daq_dac_command_t k=cmd(0,1,DAQ_DAC_WAVE_SINE,0.5f,1.0f,10.0f);
   daq_dac_clamp(&k,&c); assert(daq_dac_plan(&c,160000000U,&p,t,NULL)==0);
   assert(p.samples==256);
-  assert(near(v(t[0]),1.6f,LSB)&&near(v(t[64]),2.6f,LSB)&&near(v(t[128]),1.6f,LSB)&&near(v(t[192]),0.6f,LSB));
-  for(unsigned i=0;i<256;i++) assert(near(v(t[i]),1.6f+sinf(6.2831853f*i/256.0f),LSB));
+  assert(near(v(t[0]),1.0f,LSB)&&near(v(t[64]),1.5f,LSB)&&near(v(t[128]),1.0f,LSB)&&near(v(t[192]),0.5f,LSB));
+  for(unsigned i=0;i<256;i++) assert(near(v(t[i]),1.0f+0.5f*sinf(6.2831853f*i/256.0f),LSB));
   assert((p.psc+1u)*(p.arr+1u)==62500u&&p.actual_frequency_hz==10.0f&&p.table_crc==daq_dac_wave_crc32(t,256));
   /* Square: first half high at the default 50 % duty. */
   k.waveform=DAQ_DAC_WAVE_SQUARE; k.duty_q16=32768; daq_dac_clamp(&k,&c); assert(!daq_dac_plan(&c,160000000U,&p,t,NULL));
-  for(unsigned i=0;i<256;i++) assert(near(v(t[i]),i<128?2.6f:0.6f,LSB));
+  for(unsigned i=0;i<256;i++) assert(near(v(t[i]),i<128?1.5f:0.5f,LSB));
   /* Triangle: minimum at 0, maximum at half period, linear in between. */
   k.waveform=DAQ_DAC_WAVE_TRIANGLE; daq_dac_clamp(&k,&c); assert(!daq_dac_plan(&c,160000000U,&p,t,NULL));
-  assert(near(v(t[0]),0.6f,LSB)&&near(v(t[128]),2.6f,LSB)&&near(v(t[64]),1.6f,LSB)&&near(v(t[192]),1.6f,LSB));
+  assert(near(v(t[0]),0.5f,LSB)&&near(v(t[128]),1.5f,LSB)&&near(v(t[64]),1.0f,LSB)&&near(v(t[192]),1.0f,LSB));
   /* Staircase: steps from offset-amp to offset+amp, one sample per dwell. */
   k.waveform=DAQ_DAC_WAVE_STAIRCASE; k.steps=5; k.dwell_ms=250; daq_dac_clamp(&k,&c);
   assert(!daq_dac_plan(&c,160000000U,&p,t,NULL)&&p.samples==5);
-  for(unsigned i=0;i<5;i++) assert(near(v(t[i]),0.6f+0.5f*i,LSB));
+  for(unsigned i=0;i<5;i++) assert(near(v(t[i]),0.5f+0.25f*i,LSB));
   assert(p.actual_dwell_ms==250&&p.actual_frequency_hz==0.0f&&near(p.update_hz,4.0f,1e-4f));
   /* DC: one sample, no timer. */
   k.waveform=DAQ_DAC_WAVE_DC; k.offset_v=1.0f; daq_dac_clamp(&k,&c);
@@ -87,11 +87,12 @@ int main(void){
 int main(void){
   daq_dac_config_t c; daq_dac_command_t k;
   k=cmd(0,1,DAQ_DAC_WAVE_DC,0,1.0f,0); assert(daq_dac_clamp(&k,&c)==0&&c.offset_v==1.0f&&c.amplitude_v==0&&c.lease_ms==2000);
+  /* Second layer only (daq_dac_check_range refuses these first). */
   k.offset_v=-2; assert(daq_dac_clamp(&k,&c)==DAQ_DAC_CLAMP_OFFSET&&c.offset_v==(float)DAQ_DAC_MIN_V);
   k.offset_v=5; assert(daq_dac_clamp(&k,&c)==DAQ_DAC_CLAMP_OFFSET&&c.offset_v==(float)DAQ_DAC_MAX_V);
   /* Amplitude limited by the nearer rail; negative is zero. */
-  k=cmd(0,1,DAQ_DAC_WAVE_SINE,2.0f,1.0f,1.0f); assert(daq_dac_clamp(&k,&c)==DAQ_DAC_CLAMP_AMPLITUDE&&near(c.amplitude_v,0.8f,1e-6f));
-  k.offset_v=2.9f; daq_dac_clamp(&k,&c); assert(near(c.amplitude_v,0.2f,1e-6f));
+  k=cmd(0,1,DAQ_DAC_WAVE_SINE,2.0f,1.0f,1.0f); assert(daq_dac_clamp(&k,&c)==DAQ_DAC_CLAMP_AMPLITUDE&&near(c.amplitude_v,0.9f,1e-6f));
+  k.offset_v=1.9f; daq_dac_clamp(&k,&c); assert(near(c.amplitude_v,0.1f,1e-6f));
   k.amplitude_v=-1; assert(daq_dac_clamp(&k,&c)==DAQ_DAC_CLAMP_AMPLITUDE&&c.amplitude_v==0);
   k=cmd(0,1,DAQ_DAC_WAVE_SQUARE,2.0f,9.0f,1.0f); assert(daq_dac_clamp(&k,&c)==(DAQ_DAC_CLAMP_OFFSET|DAQ_DAC_CLAMP_AMPLITUDE)&&c.amplitude_v==0);
   /* The output never leaves [min,max] for any wave. */
@@ -173,13 +174,13 @@ int main(void){
   {daq_dac_command_t k=cmd(0,1,DAQ_DAC_WAVE_DC,0,1,0);daq_dac_ctrl_command(&s,&k,NULL,true,1,0,a);
    daq_dac_ctrl_started(&s,0,NULL,false);assert(!s.ch[0].active&&s.ch[0].off_reason==DAQ_DAC_OFF_HARDWARE&&s.ch[0].last_result==DAQ_DAC_RESULT_HARDWARE_ERROR);}
   /* Status: applied clamped values, actual frequency, sequence, readings. */
-  {daq_dac_command_t k=cmd(1,1,DAQ_DAC_WAVE_STAIRCASE,9.0f,2.0f,0);k.sequence=0xABCDEF01u;k.steps=400;
+  {daq_dac_command_t k=cmd(1,1,DAQ_DAC_WAVE_STAIRCASE,0.5f,1.5f,0);k.sequence=0xABCDEF01u;k.steps=400;
    daq_dac_ctrl_command(&s,&k,NULL,true,1,0,a);daq_dac_plan_t p={.actual_dwell_ms=501};daq_dac_ctrl_started(&s,1,&p,true);
    (void)daq_dac_take_changes(&s);
-   out[1]=2.5f;rb[1]=2.49f;daq_dac_status_encode(&s,NULL,1,0,1,77,out,rb,st);const uint8_t*q=st+8+52;
-   assert(q[0]==1&&q[1]==DAQ_DAC_WAVE_STAIRCASE&&q[2]==0&&q[3]==(DAQ_DAC_CLAMP_AMPLITUDE|DAQ_DAC_CLAMP_STEPS));
-   assert((q[6]|(q[7]<<8))==256&&near(rdf(q+8),1.1f,1e-6f)&&rdf(q+12)==2.0f&&rd32(q+20)==501&&rd32(q+24)==0xABCDEF01u);
-   assert(rdf(q+28)==2.5f&&rdf(q+32)==2.49f);}
+   out[1]=1.9f;rb[1]=1.89f;daq_dac_status_encode(&s,NULL,1,0,1,77,out,rb,st);const uint8_t*q=st+8+52;
+   assert(q[0]==1&&q[1]==DAQ_DAC_WAVE_STAIRCASE&&q[2]==0&&q[3]==DAQ_DAC_CLAMP_STEPS);
+   assert((q[6]|(q[7]<<8))==256&&rdf(q+8)==0.5f&&rdf(q+12)==1.5f&&rd32(q+20)==501&&rd32(q+24)==0xABCDEF01u);
+   assert(rdf(q+28)==1.9f&&rdf(q+32)==1.89f);}
   /* Changes are reported once. */
   start(0,0); assert(daq_dac_take_changes(&s)&1); assert(daq_dac_take_changes(&s)==0);
   puts("ok");return 0;}''', [ROOT / 'Core/Inc'], [ROOT / 'Core/Src/daq_dac_control.c', ROOT / 'Core/Src/daq_dac_wave.c'])
@@ -307,6 +308,7 @@ SedsResult log_telemetry_asynchronous(SedsDataType, const void *, size_t, size_t
 ''',
     'daq_log_time.h': '#pragma once\n#include <stdint.h>\nuint64_t daq_log_monotonic_ms(void);\n',
     'daq_adc4.h': '#pragma once\n#include "tx_api.h"\n#include <stdint.h>\nUINT daq_adc4_read_internal(uint32_t channel, float *volts);\n',
+    'daq_adc1.h': '#pragma once\nfloat daq_adc1_vref_v(void);\n',
     'sd_card.h': '''#pragma once
 #include <stdint.h>
 typedef struct daq_calibration daq_calibration_t;
@@ -343,6 +345,7 @@ uint32_t HAL_DAC_GetValue(const DAC_HandleTypeDef *h,uint32_t ch){(void)h;return
 uint32_t HAL_RCC_GetPCLK1Freq(void){return 160000000u;} uint32_t HAL_RCC_GetPCLK2Freq(void){return 160000000u;}
 UINT daq_adc4_read_internal(uint32_t channel,float *v){*v=channel==ADC_CHANNEL_DAC1CH1_ADC4?1.01f:2.02f;return TX_SUCCESS;}
 static uint64_t mono; uint64_t daq_log_monotonic_ms(void){return mono;}
+static float mock_vref=3.3f; float daq_adc1_vref_v(void){return mock_vref;}
 static bool has_state=true; static uint8_t state=1;
 bool flight_state_cache_has_value(void){return has_state;}
 uint8_t flight_state_cache_value(void){return state;}

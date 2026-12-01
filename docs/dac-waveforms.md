@@ -22,11 +22,28 @@ Volts here are **DAC-pin volts**. P10 carries 2 x pin volts once the U19
 buffer is reworked (see dac-validation.md). GroundStation converts.
 
 - Code: 12 bits, `V = code * 3.3 / 4095`. One code is 0.806 mV.
-- Linear range: 0.20 to 3.10 V, codes `CODE_LO = 248` to `CODE_HI = 3847`.
-  Built-in waves are clamped into it (offset first, then amplitude to the
-  nearer rail). An uploaded table may contain only codes in this range.
+- **Output limit: 0.10 to 2.00 V** at the pin, chosen to protect the analog
+  inputs a DAC output can be looped into. Codes `CODE_LO = 125`
+  (`ceil(0.10 * 4095 / 3.3)`, 0.1007 V) to `CODE_HI = 2481`
+  (`floor(2.00 * 4095 / 3.3)`, 1.9993 V). No code outside this window is ever
+  written, by any path.
+- Requests outside the limit are **refused**, not clamped: result 7
+  (`OUT_OF_RANGE`), and whatever was running keeps running unchanged. With
+  `o` and `a` the request's f32 offset and amplitude widened to double and a
+  tolerance of 1e-6 V: DC is accepted when `0.10 - 1e-6 <= o <= 2.00 + 1e-6`;
+  every other waveform when also `a >= 0`, `o - a >= 0.10 - 1e-6` and
+  `o + a <= 2.00 + 1e-6` (every waveform stays within `o +/- a`).
+  `daq_dac_clamp` still trims offset then amplitude into the limit as a second
+  layer; for an accepted request that only removes float rounding.
 - Volts to code: `code = floor(v * 4095.0 / 3.3 + 0.5)`, evaluated left to
-  right in IEEE-754 double. Saturate to 0..4095. NaN and `v <= 0` give 0.
+  right in IEEE-754 double, then saturated to `CODE_LO..CODE_HI`. NaN and
+  `v <= 0` give `CODE_LO`.
+- Write-level guard: before a table is played (and again whenever the
+  measured VDDA changes), `daq_dac.c` clamps every code into the window that
+  keeps the pin inside 0.10-2.00 V for the **measured** VDDA (VREFINT), so a
+  lifted +3V3A cannot push the output past 2.00 V. It is expected never to
+  act; any clamp is counted (`g_daq_dac_guard_clamps`), sets status flag bit
+  3, and the reported table CRC is that of the clamped table.
   `v` is the single-precision value from the command or status, widened to
   double exactly.
 
@@ -90,8 +107,8 @@ length. Each sample `i` in `0..n-1` has value `v_i`, and the table entry is
     stored shape with no new upload. The station uploads again only when the
     shape itself changes, for example an equation of `t` at a new frequency,
     or a frequency that needs a different length.
-  - Amplitude is clamped to the offset's headroom like every wave, so a shape
-    within -1..1 can never leave the DAC range.
+  - A shape within -1..1 stays within `o +/- a`, so the range check above
+    covers it; an amplitude beyond the offset's headroom is refused.
   - The `-32768` code is refused.
 - **Duty** is clamped to 656..64880 (1 %..99 %). The achieved duty is
   `count(x_i < duty) / n`, so it is quantised to 1/n.
@@ -158,21 +175,22 @@ playing, so GroundStation can regenerate the table from the applied
 parameters in the same status and confirm the DAQ plays exactly what it
 previewed.
 
-Golden vectors (offset 1.6 V, amplitude 1.0 V unless noted, 160 MHz):
+Golden vectors (offset 1.05 V, amplitude 0.95 V unless noted, 160 MHz; the
+request's 0.95f is trimmed by float rounding to 0.949999928f):
 
 | Case | Parameters | n | psc | arr | CRC |
 |---|---|---|---|---|---|
-| sine10 | sine 10 Hz | 256 | 0 | 62499 | 81CDD413 |
-| sine123p90 | sine 123.4 Hz, phase 16384 | 236 | 0 | 5493 | AF1D0167 |
-| square50d25 | square 50 Hz, duty 16384 | 256 | 0 | 12499 | 4C829B77 |
-| tri1 | triangle 1 Hz | 256 | 9 | 62499 | 8BF0BFDD |
-| saw7777 | sawtooth up 7777 Hz | 18 | 0 | 1142 | F74D8A08 |
-| sawdown2p5 | sawtooth down 2.5 Hz | 256 | 3 | 62499 | A444C715 |
-| stair11 | staircase 11 steps x 500 ms | 11 | 1249 | 63999 | 43675E77 |
-| noise1k | noise 1000 S/s, amplitude 0.5 V | 256 | 3 | 39999 | 806C5080 |
-| chirp10to1k | chirp 10 to 1000 Hz linear, 10 s | 200 | 1 | 39999 | 70F8CF62 |
+| sine10 | sine 10 Hz | 256 | 0 | 62499 | E78D1CA2 |
+| sine123p90 | sine 123.4 Hz, phase 16384 | 236 | 0 | 5493 | A0BC4852 |
+| square50d25 | square 50 Hz, duty 16384 | 256 | 0 | 12499 | EA59EBFD |
+| tri1 | triangle 1 Hz | 256 | 9 | 62499 | BCF4F94F |
+| saw7777 | sawtooth up 7777 Hz | 18 | 0 | 1142 | 587B142D |
+| sawdown2p5 | sawtooth down 2.5 Hz | 256 | 3 | 62499 | 62B6ECBB |
+| stair11 | staircase 11 steps x 500 ms | 11 | 1249 | 63999 | 0FEA7B9F |
+| noise1k | noise 1000 S/s, amplitude 0.5 V | 256 | 3 | 39999 | 719BBB61 |
+| chirp10to1k | chirp 10 to 1000 Hz linear, 10 s | 200 | 1 | 39999 | B4D28B86 |
 | dc1p25 | DC 1.25 V | 1 | none | none | 2F22AB05 |
-| shape | arbitrary: 64-sample triangle shape `floor(32767 * (x<0.5 ? -1+4x : 3-4x) + 0.5)` (shape CRC 79119F9E), 100 Hz, phase 16384 | 64 | 0 | 24999 | A7B93781 |
+| shape | arbitrary: 64-sample triangle shape `floor(32767 * (x<0.5 ? -1+4x : 3-4x) + 0.5)` (shape CRC 79119F9E), 100 Hz, phase 16384 | 64 | 0 | 24999 | F66FA212 |
 
 The DAQ host tests (`tests/test_dac_waveforms.py`) and the GroundStation unit
 tests assert these values.
@@ -215,7 +233,7 @@ Header (8 bytes):
 | 0 | version = 2 |
 | 1 | flight state |
 | 2 | gate |
-| 3 | flags (bit 0 hardware ready, bit 1 readback OK) |
+| 3 | flags (bit 0 hardware ready, bit 1 readback OK, bit 2 an ST-Link bench output is running, bit 3 the write-level guard has clamped a code since boot) |
 | 4-7 | u32 uptime_ms |
 
 Then two channel blocks of 52 bytes each (channel 0 at 8, channel 1 at 60):
@@ -224,9 +242,9 @@ Then two channel blocks of 52 bytes each (channel 0 at 8, channel 1 at 60):
 |---|---|
 | 0 | active |
 | 1 | waveform |
-| 2 | last_result |
+| 2 | last_result (0 OK, 1 refused: flight state, 2 refused: unknown state, 3 bad request, 4 hardware error, 5 not ready, 6 table mismatch, 7 out of range, 8 refused: network owns the DAC (bench only)) |
 | 3 | clamp_flags (offset, amplitude, frequency, steps, dwell, lease, duty, sweep) |
-| 4 | off_reason (0 none, 1 commanded, 2 flight state, 3 abort, 4 lease, 5 hardware) |
+| 4 | off_reason (0 none, 1 commanded, 2 flight state, 3 abort, 4 lease, 5 hardware, 6 network came up while the ST-Link bench drove it) |
 | 5 | wave flags |
 | 6 | u16 steps |
 | 8 | f32 amplitude_v |

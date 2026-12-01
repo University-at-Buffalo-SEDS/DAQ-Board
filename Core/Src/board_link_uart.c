@@ -429,6 +429,9 @@ void board_link_uart_handle_error(UART_HandleTypeDef *huart) {
   }
 }
 
+/* With the CAN transport USART1 belongs to the ST-Link bench link, which
+ * defines these callbacks itself (daq_bench_link.c). */
+#ifndef DAQ_BENCH_LINK
 void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size) {
   board_link_uart_handle_rx_event(huart, Size);
 }
@@ -436,3 +439,4 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size) {
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart) {
   board_link_uart_handle_error(huart);
 }
+#endif

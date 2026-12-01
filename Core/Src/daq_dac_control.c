@@ -78,6 +78,46 @@ static float clampf_flag(float v, float lo, float hi, uint8_t bit, uint8_t *flag
   return v;
 }
 
+daq_dac_result_t daq_dac_check_range(const daq_dac_command_t *cmd)
+{
+  if (!cmd || !isfinite(cmd->offset_v) || !isfinite(cmd->amplitude_v)) return DAQ_DAC_RESULT_BAD_REQUEST;
+  const double lo = DAQ_DAC_MIN_V - DAQ_DAC_LIMIT_TOLERANCE_V;
+  const double hi = DAQ_DAC_MAX_V + DAQ_DAC_LIMIT_TOLERANCE_V;
+  const double o = (double)cmd->offset_v;
+  if (!(o >= lo && o <= hi)) return DAQ_DAC_RESULT_OUT_OF_RANGE;
+  if (cmd->waveform == DAQ_DAC_WAVE_DC) return DAQ_DAC_RESULT_OK;
+  /* Every built-in and uploaded shape stays within offset -/+ amplitude. */
+  const double a = (double)cmd->amplitude_v;
+  if (!(a >= 0.0) || !(o - a >= lo) || !(o + a <= hi)) return DAQ_DAC_RESULT_OUT_OF_RANGE;
+  return DAQ_DAC_RESULT_OK;
+}
+
+int daq_dac_guard_window(float vref_v, uint16_t *lo, uint16_t *hi)
+{
+  if (!lo || !hi) return -1;
+  /* Same plausibility bounds as daq_vdda.h: no live board reads outside. */
+  const double vref = isfinite(vref_v) && vref_v >= 1.6f && vref_v <= 5.0f ? (double)vref_v : DAQ_DAC_VREF_V;
+  const double top = floor(DAQ_DAC_MAX_V * 4095.0 / vref);
+  const double bottom = ceil(DAQ_DAC_MIN_V * 4095.0 / vref);
+  const uint16_t h = top < (double)DAQ_DAC_CODE_HI ? (uint16_t)top : (uint16_t)DAQ_DAC_CODE_HI;
+  const uint16_t l = bottom > (double)DAQ_DAC_CODE_LO ? (bottom > 4095.0 ? 4095U : (uint16_t)bottom)
+                                                       : (uint16_t)DAQ_DAC_CODE_LO;
+  if (l > h) return -1;
+  *lo = l;
+  *hi = h;
+  return 0;
+}
+
+uint32_t daq_dac_guard_codes(uint16_t *codes, size_t n, uint16_t lo, uint16_t hi)
+{
+  uint32_t changed = 0U;
+  for (size_t i = 0U; codes && i < n; ++i) {
+    if (codes[i] < lo) { codes[i] = lo; ++changed; }
+    else if (codes[i] > hi) { codes[i] = hi; ++changed; }
+  }
+  return changed;
+}
+
 uint8_t daq_dac_clamp(const daq_dac_command_t *cmd, daq_dac_config_t *cfg)
 {
   uint8_t flags = 0U;
@@ -363,15 +403,26 @@ static bool same_config(const daq_dac_config_t *a, const daq_dac_config_t *b)
          a->table_len == b->table_len && a->table_crc == b->table_crc;
 }
 
-daq_dac_result_t daq_dac_ctrl_command(daq_dac_ctrl_t *ctrl, const daq_dac_command_t *cmd,
-                                      const daq_dac_table_t *table, bool has_state, uint8_t state,
-                                      uint32_t now_ms, uint8_t actions[DAQ_DAC_CHANNELS])
+daq_dac_result_t daq_dac_bench_gate(bool network_up, bool has_state, uint8_t state)
 {
-  for (unsigned c = 0U; c < DAQ_DAC_CHANNELS; ++c) actions[c] = DAQ_DAC_ACTION_NONE;
-  if (!ctrl || !cmd) return DAQ_DAC_RESULT_BAD_REQUEST;
+  if (network_up) return DAQ_DAC_RESULT_REFUSED_NETWORK;
+  /* No network: no state is the bench case. A known (cached) state outside
+   * Startup/Idle still refuses, as for the station. */
+  if (!has_state || state == DAQ_DAC_STATE_UNKNOWN) return DAQ_DAC_RESULT_OK;
+  return daq_dac_state_gate(true, state);
+}
+
+/* Shared by network and bench commands; `gate` is the source's own gate. */
+static daq_dac_result_t ctrl_apply(daq_dac_ctrl_t *ctrl, const daq_dac_command_t *cmd,
+                                   const daq_dac_table_t *table, daq_dac_result_t gate,
+                                   uint8_t owner, uint32_t now_ms, uint8_t actions[DAQ_DAC_CHANNELS])
+{
   if (cmd->channel == DAQ_DAC_CHANNEL_ALL || !cmd->enable) {
     for (unsigned c = 0U; c < DAQ_DAC_CHANNELS; ++c) {
       if (cmd->channel != DAQ_DAC_CHANNEL_ALL && cmd->channel != c) continue;
+      /* A bench "off" never stops the station's output. */
+      if (owner == DAQ_DAC_OWNER_BENCH && ctrl->ch[c].active && ctrl->ch[c].owner != DAQ_DAC_OWNER_BENCH)
+        continue;
       turn_off(ctrl, c, DAQ_DAC_OFF_COMMANDED, actions);
       if (ctrl->ch[c].last_result != DAQ_DAC_RESULT_OK || ctrl->ch[c].sequence != cmd->sequence)
         ctrl->changed |= (uint8_t)(1U << c);
@@ -395,7 +446,14 @@ daq_dac_result_t daq_dac_ctrl_command(daq_dac_ctrl_t *ctrl, const daq_dac_comman
     ch->last_result = DAQ_DAC_RESULT_BAD_REQUEST;
     return DAQ_DAC_RESULT_BAD_REQUEST;
   }
-  const daq_dac_result_t gate = daq_dac_state_gate(has_state, state);
+  /* Out of range: refused before anything else, and whatever is running
+   * keeps running unchanged. */
+  const daq_dac_result_t range = daq_dac_check_range(cmd);
+  if (range != DAQ_DAC_RESULT_OK) {
+    if (ch->last_result != (uint8_t)range) ctrl->changed |= bit;
+    ch->last_result = (uint8_t)range;
+    return range;
+  }
   if (gate != DAQ_DAC_RESULT_OK) {
     if (ch->last_result != (uint8_t)gate) ctrl->changed |= bit;
     ch->last_result = (uint8_t)gate;
@@ -416,7 +474,7 @@ daq_dac_result_t daq_dac_ctrl_command(daq_dac_ctrl_t *ctrl, const daq_dac_comman
   if (ch->last_result != DAQ_DAC_RESULT_OK) ctrl->changed |= bit;
   ch->last_result = DAQ_DAC_RESULT_OK;
   ch->lease_deadline_ms = now_ms + cfg.lease_ms;
-  if (ch->active && ch->configured && same_config(&ch->config, &cfg)) {
+  if (ch->active && ch->configured && ch->owner == owner && same_config(&ch->config, &cfg)) {
     /* Keepalive: the waveform keeps running with its phase. */
     if (ch->config.lease_ms != cfg.lease_ms || ch->config.clamp_flags != cfg.clamp_flags) ctrl->changed |= bit;
     ch->config.lease_ms = cfg.lease_ms;
@@ -426,6 +484,7 @@ daq_dac_result_t daq_dac_ctrl_command(daq_dac_ctrl_t *ctrl, const daq_dac_comman
   ch->config = cfg;
   ch->configured = 1U;
   ch->active = 1U;
+  ch->owner = owner;
   ch->off_reason = DAQ_DAC_OFF_NONE;
   ch->actual_frequency_hz = 0.0f;
   ch->actual_dwell_ms = 0U;
@@ -437,14 +496,47 @@ daq_dac_result_t daq_dac_ctrl_command(daq_dac_ctrl_t *ctrl, const daq_dac_comman
   return DAQ_DAC_RESULT_OK;
 }
 
+daq_dac_result_t daq_dac_ctrl_command(daq_dac_ctrl_t *ctrl, const daq_dac_command_t *cmd,
+                                      const daq_dac_table_t *table, bool has_state, uint8_t state,
+                                      uint32_t now_ms, uint8_t actions[DAQ_DAC_CHANNELS])
+{
+  for (unsigned c = 0U; c < DAQ_DAC_CHANNELS; ++c) actions[c] = DAQ_DAC_ACTION_NONE;
+  if (!ctrl || !cmd) return DAQ_DAC_RESULT_BAD_REQUEST;
+  return ctrl_apply(ctrl, cmd, table, daq_dac_state_gate(has_state, state), DAQ_DAC_OWNER_NETWORK,
+                    now_ms, actions);
+}
+
+daq_dac_result_t daq_dac_ctrl_bench(daq_dac_ctrl_t *ctrl, const daq_dac_command_t *cmd,
+                                    bool has_state, uint8_t state, uint32_t now_ms,
+                                    uint8_t actions[DAQ_DAC_CHANNELS])
+{
+  for (unsigned c = 0U; c < DAQ_DAC_CHANNELS; ++c) actions[c] = DAQ_DAC_ACTION_NONE;
+  if (!ctrl || !cmd) return DAQ_DAC_RESULT_BAD_REQUEST;
+  /* The bench sets DC levels only; "all" is an off request like the station's. */
+  if (cmd->enable && (cmd->channel >= DAQ_DAC_CHANNELS || cmd->waveform != DAQ_DAC_WAVE_DC))
+    return DAQ_DAC_RESULT_BAD_REQUEST;
+  /* While the network is up, or the station drives the channel, a bench
+   * request is answered on the bench link only: the state the station sees
+   * (result, sequence) is not touched. */
+  if (ctrl->network_up) return DAQ_DAC_RESULT_REFUSED_NETWORK;
+  if (cmd->enable && ctrl->ch[cmd->channel].active && ctrl->ch[cmd->channel].owner != DAQ_DAC_OWNER_BENCH)
+    return DAQ_DAC_RESULT_REFUSED_NETWORK;
+  return ctrl_apply(ctrl, cmd, NULL, daq_dac_bench_gate(ctrl->network_up != 0U, has_state, state),
+                    DAQ_DAC_OWNER_BENCH, now_ms, actions);
+}
+
 void daq_dac_ctrl_tick(daq_dac_ctrl_t *ctrl, bool has_state, uint8_t state, uint32_t now_ms,
                        uint8_t actions[DAQ_DAC_CHANNELS])
 {
   const bool allowed = daq_dac_state_gate(has_state, state) == DAQ_DAC_RESULT_OK;
+  const daq_dac_result_t bench = daq_dac_bench_gate(ctrl->network_up != 0U, has_state, state);
   for (unsigned c = 0U; c < DAQ_DAC_CHANNELS; ++c) {
     actions[c] = DAQ_DAC_ACTION_NONE;
     if (!ctrl->ch[c].active) continue;
-    if (!allowed) turn_off(ctrl, c, DAQ_DAC_OFF_FLIGHT_STATE, actions);
+    if (ctrl->ch[c].owner == DAQ_DAC_OWNER_BENCH && bench != DAQ_DAC_RESULT_OK)
+      turn_off(ctrl, c, bench == DAQ_DAC_RESULT_REFUSED_NETWORK ? DAQ_DAC_OFF_NETWORK : DAQ_DAC_OFF_FLIGHT_STATE,
+               actions);
+    else if (ctrl->ch[c].owner != DAQ_DAC_OWNER_BENCH && !allowed) turn_off(ctrl, c, DAQ_DAC_OFF_FLIGHT_STATE, actions);
     else if ((int32_t)(now_ms - ctrl->ch[c].lease_deadline_ms) >= 0)
       turn_off(ctrl, c, DAQ_DAC_OFF_LEASE, actions);
   }

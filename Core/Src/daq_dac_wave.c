@@ -59,9 +59,10 @@ double daq_dac_wave_unit(uint8_t waveform, uint8_t flags, uint16_t duty_q16, dou
 
 uint16_t daq_dac_wave_volts_to_code(double volts)
 {
-  if (!(volts > 0.0)) return 0U; /* Also NaN. */
+  if (!(volts > 0.0)) return (uint16_t)DAQ_DAC_CODE_LO; /* Also NaN. */
   const double code = floor(volts * 4095.0 / DAQ_DAC_VREF_V + 0.5);
-  return code >= (double)DAQ_DAC_CODE_MAX ? (uint16_t)DAQ_DAC_CODE_MAX : (uint16_t)code;
+  if (code <= (double)DAQ_DAC_CODE_LO) return (uint16_t)DAQ_DAC_CODE_LO;
+  return code >= (double)DAQ_DAC_CODE_HI ? (uint16_t)DAQ_DAC_CODE_HI : (uint16_t)code;
 }
 
 double daq_dac_wave_code_to_volts(uint32_t code)

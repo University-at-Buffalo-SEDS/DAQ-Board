@@ -18,9 +18,17 @@ Schematic rev A (`Schematic PDF_[No Variations] (2).pdf`), sheets 3 and 6.
 P10 is a JST-SH 6-pin connector: pins 1, 3, 4 and 6 are GND. The output net
 names are crossed relative to the MCU channels: `DAC2_OUT` carries PA4.
 
-- The LQFP64 STM32U585RIT6 has no VREF+ pin, so VREF+ is VDDA (+3V3A). Firmware
-  runs the output buffer on, so its linear range is 0.20 to 3.10 V at the pin
-  (`DAQ_DAC_MIN_V`/`DAQ_DAC_MAX_V`). Each step is 0.81 mV.
+- The LQFP64 STM32U585RIT6 has no VREF+ pin, so VREF+ is VDDA (+3V3A). Each
+  step is 0.81 mV.
+- **Output limit: 0.10 to 2.00 V at the DAC pin** (`DAQ_DAC_MIN_V`/
+  `DAQ_DAC_MAX_V`, codes 125-2481), to protect the analog inputs the output
+  can be looped into (the MCP3564R inputs and their reference, currently about
+  2.2 V). Requests outside it are refused (result 7), never clamped; a
+  write-level guard using the measured VDDA backs this up. The output buffer
+  is on, and the datasheet specifies its accuracy from 0.2 V, so settings
+  between 0.10 and 0.20 V may read a few millivolts off. After the x2 rework
+  P10 carries 0.20-4.00 V; if the limit is meant at P10 rather than at the
+  pin, halve the two constants in `Core/Inc/daq_dac_wave.h`.
 - Each pin has a 1 kOhm series resistor into the op-amp, a 1 MOhm pulldown,
   and a 10k/10k divider from the op-amp output.
 - **As drawn, the buffer does not work.** The DAC drives the inverting input
@@ -44,7 +52,7 @@ behaviour.
 
 | Input | Path | Reported value | Usable V_in |
 |---|---|---|---|
-| ADC4 internal `DAC1CH1/2_ADC4` | none (no cable) | `readback_v` in `DAQ_DAC_STATUS` | 0.20-3.10 V at the pin |
+| ADC4 internal `DAC1CH1/2_ADC4` | none (no cable) | `readback_v` in `DAQ_DAC_STATUS` | 0.10-2.00 V at the pin |
 | SAR_IN1-8 (P9, P3, P2, P1 pins 3/4) | unity buffer to STM32 ADC4/ADC1 | V_in | 0-3.3 V |
 | MCP CH2-CH5 (P6, P5 pins 3/4) | 47R + 47R, 10 nF, diode clamps | V_in | 0-2.4 V |
 | HVAIN1/2 (P4 pins 3/4) | 10k:1k divider, unity buffer, MCP CH6/7; firmware x11 | V_in | 0-26.4 V (DAC reaches 6.2 V) |
@@ -64,7 +72,7 @@ this. The SD card keeps the full-rate raw ADC data for offline comparison.
 
 ## Firmware
 
-- `daq_dac_control.c` is HAL-free. It decodes the command, clamps the request,
+- `daq_dac_control.c` is HAL-free. It decodes the command, range-checks and clamps the request,
   builds the waveform table, plans the timer and runs the safety state machine.
   `daq_dac.c` drives the hardware.
 - Waveforms: DC, square (with duty), sine, triangle, sawtooth/ramp (up or
@@ -83,8 +91,9 @@ this. The SD card keeps the full-rate raw ADC data for offline comparison.
     - per-channel play tables: 2 KiB;
     - uploaded normalized shape: 1 KiB;
     - state: about 0.4 KiB.
-- Each request is clamped to 0.20-3.10 V, and the applied values and clamp
-  flags appear in status. The timer quantises frequency and dwell, and status
+- A request whose levels leave 0.10-2.00 V is refused with result 7
+  (`OUT_OF_RANGE`) and the output stays as it was. Timing parameters are
+  still clamped, and the applied values and clamp flags appear in status. The timer quantises frequency and dwell, and status
   reports the actual values.
 - Safety:
   - Output is off at boot, and nothing is persisted.
@@ -97,7 +106,13 @@ this. The SD card keeps the full-rate raw ADC data for offline comparison.
   - The station must refresh each channel's lease, 3 s by default. Without that,
     for example on GS link loss, the channel turns off.
   - "Off" disables the DAC channel, its DMA and its timer. The pin goes
-    high-impedance and the 1 MOhm pulldown takes it to 0 V.
+    high-impedance and the 1 MOhm pulldown takes it to 0 V. Off is the boot,
+    reset and idle state rather than a 0.10 V level: 0 V (ground through
+    1 MOhm) cannot overdrive any input, and an undriven connector is safer
+    than a live one. (The unreworked U19 buffer latches to a rail regardless
+    of the DAC; do not loop P10 before the rework.)
+  - The ST-Link bench link may also drive DC levels, only while the network
+    is down; see [stlink-bench.md](stlink-bench.md).
 - `DAQ_DAC_STATUS` is sent at 1 Hz while off, 5 Hz while active, and promptly on
   any change. It carries the gate, active state, applied configuration, last
   result, why the output last went off, the DAC output register, and an ADC4

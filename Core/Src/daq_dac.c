@@ -1,5 +1,6 @@
 #include "daq_dac.h"
 
+#include "daq_adc1.h"
 #include "daq_adc4.h"
 #include "daq_dac_control.h"
 #include "daq_log_time.h"
@@ -35,6 +36,8 @@ static const uint32_t k_adc_channel[DAQ_DAC_CHANNELS] = {ADC_CHANNEL_DAC1CH1_ADC
 #define DAQ_DAC_STATUS_ACTIVE_MS 200U
 #define DAQ_DAC_SD_ROW_MS 100U
 #define DAQ_DAC_DMA_FLAGS 0x7F00U /* CFCR: every channel event flag. */
+/* The network counts as up while CAN frames arrived within this window. */
+#define DAQ_DAC_NETWORK_HOLD_MS 3000U
 
 /* Internal SRAM is not behind DCACHE1, so plain .bss is DMA-coherent.
  * Play tables: 2 x 512 x 2 B (built-in waves use up to 256). Uploaded
@@ -60,6 +63,17 @@ static volatile uint8_t g_hw_ready;
 static volatile uint8_t g_readback_ok;
 static volatile float g_output_v[DAQ_DAC_CHANNELS] = {NAN, NAN};
 static volatile float g_readback_v[DAQ_DAC_CHANNELS] = {NAN, NAN};
+/* Write-level guard window of each running output, and its table length. */
+static uint16_t g_guard_lo[DAQ_DAC_CHANNELS], g_guard_hi[DAQ_DAC_CHANNELS];
+static uint16_t g_play_len[DAQ_DAC_CHANNELS];
+/* One pending ST-Link bench request per channel, and the last outcome. */
+static daq_dac_command_t g_bench_pending[DAQ_DAC_CHANNELS];
+static volatile uint8_t g_bench_mask;
+static volatile uint32_t g_bench_done_sequence[DAQ_DAC_CHANNELS];
+static volatile uint8_t g_bench_done_result[DAQ_DAC_CHANNELS];
+static volatile uint8_t g_network_up = 1U; /* Until the service has looked. */
+static volatile uint32_t g_network_seen_ms;
+static volatile uint8_t g_network_seen;
 
 volatile uint32_t g_daq_dac_active_mask __attribute__((used));
 volatile uint32_t g_daq_dac_commands __attribute__((used));
@@ -72,6 +86,10 @@ volatile uint32_t g_daq_dac_status_sent __attribute__((used));
 volatile uint32_t g_daq_dac_status_failed __attribute__((used));
 volatile uint32_t g_daq_dac_table_chunks __attribute__((used));
 volatile uint32_t g_daq_dac_table_rejected __attribute__((used));
+/* Codes the write-level guard had to pull back inside the limit (it should
+ * stay 0: every request is range-checked first). */
+volatile uint32_t g_daq_dac_guard_clamps __attribute__((used));
+volatile uint32_t g_daq_dac_bench_commands __attribute__((used));
 
 /* DAC state is shared only between threads (service, router, acquisition),
  * never with an interrupt handler. Masking NVIC priorities 1 and below
@@ -116,16 +134,36 @@ static void hw_stop(unsigned c)
   dma->CCR = DMA_CCR_RESET;
   dma->CFCR = DAQ_DAC_DMA_FLAGS;
   g_hw_active &= (uint8_t)~(1U << c);
+  g_play_len[c] = 0U;
   g_output_v[c] = NAN;
   g_readback_v[c] = NAN;
   dac_unlock(mask);
   ++g_daq_dac_stops;
 }
 
-static bool hw_start(unsigned c, const daq_dac_plan_t *plan, const uint16_t *src)
+/* Last-resort limit: every code the DAC can be given passes through here
+ * (hw_start below is the only writer of the data register and the DMA's
+ * table). The window uses the measured VDDA, so a lifted +3V3A cannot push a
+ * code past DAQ_DAC_MAX_V at the pin. */
+static int guard_table(unsigned c, uint16_t *codes, uint16_t n)
+{
+  uint16_t lo, hi;
+  if (daq_dac_guard_window(daq_adc1_vref_v(), &lo, &hi) != 0) return -1;
+  const uint32_t clamped = daq_dac_guard_codes(codes, n, lo, hi);
+  g_daq_dac_guard_clamps += clamped;
+  g_guard_lo[c] = lo;
+  g_guard_hi[c] = hi;
+  return clamped != 0U ? 1 : 0;
+}
+
+static bool hw_start(unsigned c, daq_dac_plan_t *plan, uint16_t *src)
 {
   hw_stop(c);
-  if (!g_hw_ready) return false;
+  if (!g_hw_ready || plan->samples == 0U || plan->samples > DAQ_DAC_ARB_LEN_MAX) return false;
+  const int guarded = guard_table(c, src, plan->samples);
+  if (guarded < 0) return false;
+  /* Status reports the CRC of what actually plays. */
+  if (guarded > 0) plan->table_crc = daq_dac_wave_crc32(src, plan->samples);
   DAC_ChannelConfTypeDef config = {0};
   config.DAC_HighFrequency = DAC_HIGH_FREQUENCY_INTERFACE_MODE_AUTOMATIC;
   config.DAC_DMADoubleDataMode = DISABLE;
@@ -175,6 +213,7 @@ static bool hw_start(unsigned c, const daq_dac_plan_t *plan, const uint16_t *src
   const bool killed = g_kill_reason != 0U;
   if (!killed) {
     g_hw_active |= (uint8_t)(1U << c);
+    g_play_len[c] = plan->samples;
     if (plan->samples > 1U) k_tim[c]->CR1 |= TIM_CR1_CEN;
   }
   dac_unlock(mask);
@@ -254,9 +293,47 @@ void daq_dac_emergency_off(uint8_t reason)
   if (g_kill_reason == 0U) g_kill_reason = reason;
   g_pending_mask = 0U; /* Requests from before the abort never start later. */
   g_pending_all_off = 0U;
+  g_bench_mask = 0U;
   dac_unlock(mask);
   for (unsigned c = 0U; c < DAQ_DAC_CHANNELS; ++c) hw_stop(c);
   ++g_daq_dac_emergency_offs;
+}
+
+void daq_dac_submit_bench(uint8_t channel, uint8_t enable, float volts, uint16_t lease_ms,
+                          uint32_t sequence)
+{
+  if (channel >= DAQ_DAC_CHANNELS) return;
+  const daq_dac_command_t command = {.channel = channel, .enable = enable ? 1U : 0U,
+      .waveform = DAQ_DAC_WAVE_DC, .offset_v = volts, .lease_ms = lease_ms, .sequence = sequence};
+  ++g_daq_dac_bench_commands;
+  const uint32_t mask = dac_lock();
+  g_bench_pending[channel] = command; /* Latest request per channel wins. */
+  g_bench_mask |= (uint8_t)(1U << channel);
+  dac_unlock(mask);
+}
+
+void daq_dac_bench_info(daq_dac_bench_info_t *info)
+{
+  if (info == NULL) return;
+  memset(info, 0, sizeof(*info));
+  const uint32_t mask = dac_lock();
+  info->network_up = g_network_up;
+  info->hw_ready = g_hw_ready;
+  info->guard_clamps = g_daq_dac_guard_clamps;
+  for (unsigned c = 0U; c < DAQ_DAC_CHANNELS; ++c) {
+    const daq_dac_channel_state_t *ch = &g_ctrl.ch[c];
+    info->ch[c].active = ch->active;
+    info->ch[c].owner = ch->owner;
+    info->ch[c].off_reason = ch->off_reason;
+    info->ch[c].waveform = ch->config.waveform;
+    info->ch[c].setpoint_v = ch->active ? ch->config.offset_v : NAN;
+    info->ch[c].output_v = g_output_v[c];
+    info->ch[c].readback_v = g_readback_v[c];
+    info->ch[c].bench_sequence = g_bench_done_sequence[c];
+    info->ch[c].bench_result = g_bench_done_result[c];
+    info->ch[c].code = (g_hw_active & (1U << c)) && g_play_len[c] == 1U ? g_table[c][0] : 0U;
+  }
+  dac_unlock(mask);
 }
 
 #ifdef TELEMETRY_ENABLED
@@ -281,7 +358,7 @@ static void apply_actions(const uint8_t actions[DAQ_DAC_CHANNELS], uint32_t now_
       daq_dac_plan_t plan;
       const daq_dac_config_t *cfg = &g_ctrl.ch[c].config;
       const bool planned = daq_dac_plan(cfg, timer_clock_hz(c), &plan, g_table[c], &g_tab) == 0;
-      const uint16_t *src = g_table[c];
+      uint16_t *src = g_table[c];
       g_chirp_start_ms[c] = now_ms;
       const bool ok = planned && hw_start(c, &plan, src);
       if (!ok) hw_stop(c);
@@ -360,6 +437,48 @@ static bool service_table(void)
   return changed;
 }
 
+/* The measured VDDA moves (a lifted +3V3A, for example): re-apply the guard
+ * to running outputs whenever their window changes. 16-bit stores are
+ * atomic for the DMA reading the table. */
+static void reguard_outputs(void)
+{
+  uint16_t lo, hi;
+  const bool ok = daq_dac_guard_window(daq_adc1_vref_v(), &lo, &hi) == 0;
+  for (unsigned c = 0U; c < DAQ_DAC_CHANNELS; ++c) {
+    const uint16_t n = g_play_len[c];
+    if ((g_hw_active & (1U << c)) == 0U || n == 0U) continue;
+    if (!ok) { hw_stop(c); continue; }
+    if (lo == g_guard_lo[c] && hi == g_guard_hi[c]) continue;
+    g_guard_lo[c] = lo;
+    g_guard_hi[c] = hi;
+    const uint32_t clamped = daq_dac_guard_codes(g_table[c], n, lo, hi);
+    g_daq_dac_guard_clamps += clamped;
+    if (clamped != 0U && n == 1U) (void)HAL_DAC_SetValue(&hdac1, k_hal_channel[c], DAC_ALIGN_12B_R, g_table[c][0]);
+  }
+}
+
+/* Any CAN frame within DAQ_DAC_NETWORK_HOLD_MS (or a station DAC command)
+ * means the network is up. Builds without the CAN transport never hand the
+ * DAC to the bench link. */
+static bool network_up(uint32_t now_ms)
+{
+#ifdef TELEMETRY_CAN_BUS
+  extern volatile uint32_t g_fdcan_rx_count;
+  static uint32_t last_rx_count;
+  static uint8_t primed;
+  const uint32_t rx = g_fdcan_rx_count;
+  if (!primed || rx != last_rx_count) {
+    if (primed) { g_network_seen_ms = now_ms; g_network_seen = 1U; }
+    last_rx_count = rx;
+    primed = 1U;
+  }
+  return g_network_seen && (uint32_t)(now_ms - g_network_seen_ms) < DAQ_DAC_NETWORK_HOLD_MS;
+#else
+  (void)now_ms;
+  return true;
+#endif
+}
+
 /* Steps each running chirp to its frequency now; the ARR/PSC preload lands
  * on the next update event, so the sine stays phase-continuous. */
 static void retune_chirps(uint32_t now_ms)
@@ -387,8 +506,11 @@ void daq_dac_service(uint32_t now_ms)
   started = 1U;
   last_service_ms = now_ms;
 
-  daq_dac_command_t pending[DAQ_DAC_CHANNELS];
+  daq_dac_command_t pending[DAQ_DAC_CHANNELS], bench[DAQ_DAC_CHANNELS];
   uint32_t mask = dac_lock();
+  const uint8_t bench_mask = g_bench_mask;
+  memcpy(bench, g_bench_pending, sizeof(bench));
+  g_bench_mask = 0U;
   const uint8_t kill = g_kill_reason;
   const uint8_t pending_mask = g_pending_mask;
   const uint8_t all_off = g_pending_all_off;
@@ -404,6 +526,9 @@ void daq_dac_service(uint32_t now_ms)
   }
   const bool has_state = flight_state_cache_has_value();
   const uint8_t state = has_state ? flight_state_cache_value() : DAQ_DAC_STATE_UNKNOWN;
+  if (pending_mask || all_off) { g_network_seen_ms = now_ms; g_network_seen = 1U; }
+  g_ctrl.network_up = network_up(now_ms) ? 1U : 0U;
+  g_network_up = g_ctrl.network_up;
   if (all_off) {
     const daq_dac_command_t off = {.channel = DAQ_DAC_CHANNEL_ALL, .sequence = all_sequence};
     (void)daq_dac_ctrl_command(&g_ctrl, &off, &g_tab, has_state, state, now_ms, actions);
@@ -416,8 +541,21 @@ void daq_dac_service(uint32_t now_ms)
     if (result != DAQ_DAC_RESULT_OK) ++g_daq_dac_refusals;
     apply_actions(actions, now_ms);
   }
+  /* Bench requests after the station's: the network has priority. */
+  for (unsigned c = 0U; c < DAQ_DAC_CHANNELS; ++c) {
+    if ((bench_mask & (1U << c)) == 0U) continue;
+    const daq_dac_result_t result = daq_dac_ctrl_bench(&g_ctrl, &bench[c], has_state, state, now_ms, actions);
+    apply_actions(actions, now_ms);
+    /* A start that failed in hardware reports its own result. */
+    const uint8_t final = result == DAQ_DAC_RESULT_OK ? g_ctrl.ch[c].last_result : (uint8_t)result;
+    mask = dac_lock();
+    g_bench_done_result[c] = final;
+    g_bench_done_sequence[c] = bench[c].sequence;
+    dac_unlock(mask);
+  }
   daq_dac_ctrl_tick(&g_ctrl, has_state, state, now_ms, actions);
   apply_actions(actions, now_ms);
+  reguard_outputs();
   const bool table_changed = service_table();
   retune_chirps(now_ms);
 
@@ -445,7 +583,13 @@ void daq_dac_service(uint32_t now_ms)
   float output[DAQ_DAC_CHANNELS], readback[DAQ_DAC_CHANNELS];
   for (unsigned c = 0U; c < DAQ_DAC_CHANNELS; ++c) { output[c] = g_output_v[c]; readback[c] = g_readback_v[c]; }
   const daq_dac_result_t gate = daq_dac_state_gate(has_state, state);
-  const uint8_t flags = (g_hw_ready ? 1U : 0U) | (g_readback_ok ? 2U : 0U);
+  /* Bit 2: an ST-Link bench output is running. Bit 3: the write-level guard
+   * has had to clamp a code since boot (should never happen). */
+  uint8_t bench_active = 0U;
+  for (unsigned c = 0U; c < DAQ_DAC_CHANNELS; ++c)
+    if (g_ctrl.ch[c].active && g_ctrl.ch[c].owner == DAQ_DAC_OWNER_BENCH) bench_active = 1U;
+  const uint8_t flags = (g_hw_ready ? 1U : 0U) | (g_readback_ok ? 2U : 0U) | (bench_active ? 4U : 0U) |
+                        (g_daq_dac_guard_clamps != 0U ? 8U : 0U);
   uint8_t status[DAQ_DAC_STATUS_BYTES];
   daq_dac_status_encode(&g_ctrl, &g_tab, state,
       gate == DAQ_DAC_RESULT_OK ? 0U : gate == DAQ_DAC_RESULT_REFUSED_STATE ? 1U : 2U,

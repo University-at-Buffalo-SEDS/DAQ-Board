@@ -118,6 +118,8 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/daq_dac.c
     ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/daq_dac_control.c
     ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/daq_dac_wave.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/daq_bench_proto.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/daq_bench_link.c
     ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/daq_thread.c
     ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/mcp3564r.c
     ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/sd_writer_thread.c
@@ -220,6 +222,18 @@ endif()
 if(ENABLE_TELEMETRY AND ENABLE_TELEMETRY_BOARD_LINK_UART)
     add_compile_definitions(TELEMETRY_BOARD_LINK_UART)
 endif()
+
+# ST-Link bench link on USART1 (the STLINK-V3 virtual COM port, see
+# docs/stlink-bench.md). USART1 belongs to the board-link UART transport
+# when that is built, so the bench link is left out then.
+option(ENABLE_DAQ_BENCH_LINK "ST-Link virtual COM port bench link (read channels, set the DAC)" ON)
+if(ENABLE_DAQ_BENCH_LINK AND NOT (ENABLE_TELEMETRY AND ENABLE_TELEMETRY_BOARD_LINK_UART))
+    add_compile_definitions(DAQ_BENCH_LINK)
+    set(DAQ_BENCH_LINK_BUILT ON)
+else()
+    set(DAQ_BENCH_LINK_BUILT OFF)
+endif()
+message(STATUS "ST-Link bench link: ${DAQ_BENCH_LINK_BUILT}")
 
 set(LAUNCHCORE_DEVICE_DEFINE STM32U585xx)
 set(LAUNCHCORE_CMSIS_DEVICE_DIR "${CMAKE_SOURCE_DIR}/Drivers/CMSIS/Device/ST/STM32U5xx/Include")
