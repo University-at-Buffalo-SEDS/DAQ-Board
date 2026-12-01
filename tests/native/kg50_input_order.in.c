@@ -21,6 +21,8 @@ static uint32_t g_daq_calibration_errors,g_daq_kg50_input_persist_writes;
 static uint8_t requested=UINT8_MAX;static unsigned applies;
 static void mcp3564r_request_kg50_input(uint8_t input){requested=input;++applies;}
 /* SOURCE_FUNCTION:refuse_calibration */
+/* SOURCE_FUNCTION:select_kg50_input */
+
 /* SOURCE_FUNCTION:apply_kg50_input */
 
 static uint64_t now(void*u){(void)u;return 1794224371000ULL;}

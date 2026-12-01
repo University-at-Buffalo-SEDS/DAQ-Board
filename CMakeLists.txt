@@ -66,6 +66,9 @@ add_subdirectory(cmake/stm32cubemx)
 # Use the scheduler's built-in idle wait; peripheral clocks stay running.
 # The Cortex-M4 assembly does not include tx_user.h, so set this on ThreadX.
 target_compile_definitions(ThreadX PRIVATE TX_ENABLE_WFI)
+# Context-switch hooks for the thread CPU load (Core/Src/board_cpu_load.c):
+# the notify variant leaves TX_THREAD unchanged.
+target_compile_definitions(ThreadX PRIVATE TX_ENABLE_EXECUTION_CHANGE_NOTIFY)
 
 # Keep SD status waits bounded without modifying CubeMX's vendor sources.
 target_compile_options(STM32_Drivers PRIVATE
@@ -298,6 +301,7 @@ set_source_files_properties("${CMAKE_SOURCE_DIR}/Core/Src/sd_file_sha256.c" PROP
 # Board-owned progress watchdog; deliberately independent of SEDSnet.
 option(ENABLE_BOARD_WATCHDOG "Enable independent hardware watchdog with task progress gating" ON)
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR}/Core/Src/board_watchdog.c)
+target_sources(${CMAKE_PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR}/Core/Src/board_cpu_load.c)
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE "$<$<BOOL:${ENABLE_TELEMETRY}>:${CMAKE_SOURCE_DIR}/Core/Src/board_health.c>")
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE BOARD_WATCHDOG_ENABLE=$<BOOL:${ENABLE_BOARD_WATCHDOG}>)
 

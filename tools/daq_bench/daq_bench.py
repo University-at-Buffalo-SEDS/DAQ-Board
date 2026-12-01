@@ -92,6 +92,8 @@ def parse_args(argv):
     w.add_argument("--lease-ms", type=int, default=0, help="lease (0 = board default)")
     w.add_argument("--hold", type=float, default=None,
                    help="seconds to hold, then turn off (default: until Ctrl-C; 0 = set once)")
+    k = add("kg50-input", help="select the KG50 input: p8 (AMP2, CH1) or p6 (P6 differential, CH9)")
+    k.add_argument("input", choices=sorted(P.KG50_INPUT_ARGS), help="p8/ch1 or p6/ch9")
     o = add("off", help="turn a bench DAC output off")
     o.add_argument("--channel", type=int, choices=(0, 1), help="default: both")
     u = add("ui", help="desktop UI with live charts (--web: browser page on 127.0.0.1)")
@@ -104,7 +106,7 @@ def parse_args(argv):
     u.add_argument("--no-browser", action="store_true", help="--web: do not open a browser")
     args = ap.parse_args(argv)
     if not args.list_ports and not args.command:
-        ap.error("a command is required (info, status, read, stream, set-dac, set-wave, off, ui)")
+        ap.error("a command is required (info, status, read, stream, set-dac, set-wave, kg50-input, off, ui)")
     return args
 
 
@@ -214,6 +216,12 @@ def print_status(s: P.Status, out) -> None:
         if d.active and c < len(s.wave):
             print(f"  waveform: {wave_text(s.wave[c])}", file=out)
     print_acquisition(s.acq, out)
+    if s.board is not None:
+        b = s.board
+        cpu = "-" if b.cpu_load_pct is None else f"{b.cpu_load_pct:.1f} %"
+        print(f"KG50 input: {b.kg50_input_name} ({b.kg50_source_name}); DAQ CPU {cpu} over "
+              f"{b.cpu_window_ms / 1000:.1f} s; acquisition cycle {b.acq_cycle_ms} ms (worst "
+              f"{b.acq_cycle_max_ms} ms, period 2 ms), {b.acq_overruns} overruns", file=out)
 
 
 def print_sample(s: P.Sample, out) -> None:
@@ -224,8 +232,13 @@ def print_sample(s: P.Sample, out) -> None:
         flags = (f" INVALID ({m.reason_name})" if bad else "") + (" OVER-HIGH" if m.over_high else "") + \
                 (" OVER-LOW" if m.over_low else "")
         age = "old" if m.age_ms is None else f"{m.age_ms} ms"
-        print(f"  CH{m.channel}: pin {fmt(m.pin_v, 6)} V value {fmt(m.value, 6)} cal "
-              f"{fmt(m.calibrated, 3)} {m.unit_name} code {m.code} age {age}{flags}", file=out)
+        if m.engineering:
+            # kg / psi with the raw volts it was calibrated from.
+            print(f"  CH{m.channel}: {fmt(m.calibrated, 3)} {m.unit_name}  raw {fmt(m.value, 6)} V "
+                  f"({m.raw_volts_where})  pin {fmt(m.pin_v, 6)} V  code {m.code}  age {age}{flags}", file=out)
+        else:
+            print(f"  CH{m.channel}: pin {fmt(m.pin_v, 6)} V value {fmt(m.value, 6)} cal "
+                  f"{fmt(m.calibrated, 3)} {m.unit_name} code {m.code} age {age}{flags}", file=out)
     print("  " + "  ".join(f"{n}={fmt(v)}" for n, v in s.analog_named.items()), file=out)
     for c in range(P.DAC_CHANNELS):
         commanded = f"commanded {fmt(s.dac_setpoint_v[c])} V (P10) " if s.minor >= 1 else ""
@@ -388,6 +401,13 @@ def run(argv=None, out=sys.stdout, stop: threading.Event | None = None,
             return cmd_stream(args, client, out, stop)
         elif args.command == "set-dac":
             return cmd_set_dac(args, client, out, stop)
+        elif args.command == "kg50-input":
+            r = client.set_kg50(args.input)
+            emit(args, r, lambda r, o: print(
+                f"KG50 input {P.kg50_input_name(r.requested)}: {r.result_name}"
+                + ((" (saved; the station re-asserts its own selection once connected)" if r.durable
+                    else " (not saved: lost at reboot)") if r.ok else ""), file=o), out)
+            return 0 if r.ok else 3
         elif args.command == "set-wave":
             return cmd_set_wave(args, client, out, stop)
         elif args.command == "off":

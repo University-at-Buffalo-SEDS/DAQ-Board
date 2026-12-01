@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, asdict
 from typing import Any
 
 VERSION = 2
-MINOR = 1
+MINOR = 2
 SYNC = b"\xA5\x5A"
 HEADER_BYTES = 7
 CRC_BYTES = 4
@@ -36,17 +36,19 @@ READ = 0x03
 STREAM = 0x04
 SET_DAC = 0x05
 SET_WAVE = 0x06  # Minor 1; answered with DAC_RESULT.
+SET_KG50 = 0x07  # Minor 2; answered with KG50_RESULT.
 REPLY = 0x80
 INFO = 0x81
 STATUS = 0x82
 SAMPLE = 0x83
 STREAM_ACK = 0x84
 DAC_RESULT = 0x85
+KG50_RESULT = 0x87
 ERROR = 0xFF
 
 TYPE_NAMES = {
     HELLO: "HELLO", GET_STATUS: "GET_STATUS", READ: "READ", STREAM: "STREAM", SET_DAC: "SET_DAC",
-    SET_WAVE: "SET_WAVE",
+    SET_WAVE: "SET_WAVE", SET_KG50: "SET_KG50", KG50_RESULT: "KG50_RESULT",
     INFO: "INFO", STATUS: "STATUS", SAMPLE: "SAMPLE", STREAM_ACK: "STREAM_ACK",
     DAC_RESULT: "DAC_RESULT", ERROR: "ERROR",
 }
@@ -126,7 +128,11 @@ SAMPLE_BASE_BYTES = 16 + 1 + MCP_CHANNELS * 22 + 1 + 4 * ANALOG_VALUES + 1 + 16
 INFO_BYTES = INFO_BASE_BYTES + 44
 STATUS_ACQ_BYTES = 64
 STATUS_WAVE_BYTES = 40
-STATUS_BYTES = STATUS_BASE_BYTES + STATUS_ACQ_BYTES + 2 * STATUS_WAVE_BYTES
+STATUS_MINOR1_BYTES = STATUS_BASE_BYTES + STATUS_ACQ_BYTES + 2 * STATUS_WAVE_BYTES
+STATUS_MINOR2_BYTES = 16
+STATUS_BYTES = STATUS_MINOR1_BYTES + STATUS_MINOR2_BYTES
+SET_KG50_BYTES = 4
+KG50_RESULT_BYTES = 4
 SAMPLE_BYTES = SAMPLE_BASE_BYTES + 12
 SET_DAC_BYTES = 12
 SET_WAVE_BYTES = 40
@@ -579,6 +585,7 @@ REASON_MCP_FAULT = 2
 REASON_MCP_RECOVERING = 3
 REASON_NO_SAMPLE = 4
 REASON_STALE = 5
+REASON_NOT_SELECTED = 6
 REASON_NAMES = {
     REASON_NONE: "ok",
     REASON_NOT_STARTED: "acquisition not initialised",
@@ -586,6 +593,8 @@ REASON_NAMES = {
     REASON_MCP_RECOVERING: "MCP3564R recovering",
     REASON_NO_SAMPLE: "no sample yet",
     REASON_STALE: "stale (older than 65.5 s)",
+    REASON_NOT_SELECTED: "not selected: the KG50 input is P8 (CH1); CH9 is converted only when the P6 "
+                         "differential is the KG50 input (its legs are CH2/CH3)",
 }
 
 
@@ -664,6 +673,82 @@ class WaveStatus:
         return d
 
 
+KG50_INPUTS = {0: "P8 (CH1, AMP2)", 1: "P6 differential (CH9, PGA x16)"}
+KG50_INPUT_ARGS = {"p8": 0, "ch1": 0, "p6": 1, "ch9": 1}
+KG50_SOURCE_BITS = {0x1: "restored from flash", 0x2: "set by the station", 0x4: "set by the bench"}
+
+
+def kg50_input_name(v: int | None) -> str:
+    return "unknown" if v is None else KG50_INPUTS.get(v, f"input {v}")
+
+
+@dataclass
+class BoardLoad:
+    """STATUS minor 2. `cpu_load_pct` is the DAQ's own thread CPU load over
+    `cpu_window_ms` (ThreadX context-switch accounting; None before the first
+    window). The acquisition cycle period is 2 ms."""
+    kg50_input: int | None      # 0 P8/CH1, 1 P6 differential/CH9
+    kg50_source: int            # KG50_SOURCE_BITS
+    cpu_load_pct: float | None
+    cpu_window_ms: int
+    acq_cycle_ms: int
+    acq_cycle_max_ms: int
+    acq_overruns: int
+
+    @property
+    def kg50_input_name(self) -> str:
+        return kg50_input_name(self.kg50_input)
+
+    @property
+    def kg50_source_name(self) -> str:
+        names = [n for b, n in KG50_SOURCE_BITS.items() if self.kg50_source & b]
+        return ", ".join(names) or "firmware default"
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        d.update(kg50_input_name=self.kg50_input_name, kg50_source_name=self.kg50_source_name)
+        return d
+
+
+@dataclass
+class Kg50Result:
+    result: int       # 0 ok, 1/2 refused (flight state), 8 refused (network up), 0xF0 not supported
+    requested: int
+    durable: bool     # flash now holds the selection (it survives a reboot)
+
+    @property
+    def ok(self) -> bool:
+        return self.result == RESULT_OK
+
+    @property
+    def result_name(self) -> str:
+        return result_name(self.result)
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        d.update(result_name=self.result_name, requested_name=kg50_input_name(self.requested))
+        return d
+
+
+def build_set_kg50(input_: int) -> bytes:
+    if input_ not in (0, 1):
+        raise ProtocolError(f"KG50 input {input_} is not 0 (P8/CH1) or 1 (P6/CH9)")
+    return bytes((input_, 0, 0, 0))
+
+
+def parse_set_kg50(payload: bytes) -> int:
+    return _need(payload, SET_KG50_BYTES, "SET_KG50")[0]
+
+
+def encode_kg50_result(r: Kg50Result) -> bytes:
+    return bytes((r.result, r.requested, 1 if r.durable else 0, 0))
+
+
+def parse_kg50_result(payload: bytes) -> Kg50Result:
+    p = _need(payload, KG50_RESULT_BYTES, "KG50_RESULT")
+    return Kg50Result(p[0], p[1], bool(p[2]))
+
+
 @dataclass
 class Status:
     uptime_ms: int
@@ -680,6 +765,7 @@ class Status:
     dac: list[DacStatus] = field(default_factory=list)
     acq: AcqStatus | None = None          # Minor 1; None from a 2.0 board.
     wave: list[WaveStatus] = field(default_factory=list)  # Minor 1, per DAC channel.
+    board: BoardLoad | None = None        # Minor 2: KG50 input, DAQ CPU load, acquisition cycle.
 
     @property
     def bench_gate_name(self) -> str:
@@ -691,6 +777,8 @@ class Status:
         if self.acq is not None:
             d["acq"] = self.acq.to_dict()
         d["wave"] = [w.to_dict() for w in self.wave]
+        if self.board is not None:
+            d["board"] = self.board.to_dict()
         for c, ch in zip(d["dac"], self.dac):
             c["owner_name"] = ch.owner_name
             c["off_reason_name"] = ch.off_reason_name
@@ -701,6 +789,7 @@ _STATUS_HEAD = struct.Struct("<IBBBBfHHIIII")
 _STATUS_DAC = struct.Struct("<BBBBIfffHH")
 _STATUS_ACQ = struct.Struct("<BBBBBBBBHH13I")
 _STATUS_WAVE = struct.Struct("<BBBBHHHHfffffII")
+_STATUS_MINOR2 = struct.Struct("<BBBBHHHHI")
 
 
 def _f(v: float | None) -> float:
@@ -733,11 +822,17 @@ def encode_status(s: Status) -> bytes:
         out += _STATUS_WAVE.pack(w.waveform, w.flags, w.clamp_flags, 0, w.steps, w.phase_q16, w.duty_q16,
                                  w.lease_ms, _f(w.amplitude_v), _f(w.offset_v), _f(w.frequency_hz),
                                  _f(w.frequency_stop_hz), _f(w.actual_frequency_hz), w.dwell_ms, w.sweep_ms)
+    if s.board is None:
+        return bytes(out)
+    b = s.board
+    out += _STATUS_MINOR2.pack(MINOR, 0xFF if b.kg50_input is None else b.kg50_input, b.kg50_source, 0,
+                               0xFFFF if b.cpu_load_pct is None else int(round(b.cpu_load_pct * 10)),
+                               b.cpu_window_ms, b.acq_cycle_ms, b.acq_cycle_max_ms, b.acq_overruns)
     return bytes(out)
 
 
 def parse_status(payload: bytes) -> Status:
-    p = _need_ext(payload, STATUS_BASE_BYTES, STATUS_BYTES, "STATUS")
+    p = _need_ext(payload, STATUS_BASE_BYTES, STATUS_MINOR1_BYTES, "STATUS")
     h = _STATUS_HEAD.unpack_from(p, 0)
     dacs = []
     for c in range(DAC_CHANNELS):
@@ -746,7 +841,7 @@ def parse_status(payload: bytes) -> Status:
                               _finite_or_none(d[6]), _finite_or_none(d[7]), d[8]))
     st = Status(h[0], bool(h[1]), bool(h[2]), h[3], h[4], _finite_or_none(h[5]), h[6], h[7], h[8],
                 h[9], h[10], dacs)
-    if len(p) < STATUS_BYTES:
+    if len(p) < STATUS_MINOR1_BYTES:
         return st
     a = _STATUS_ACQ.unpack_from(p, STATUS_BASE_BYTES)
     age = lambda v: None if v == NO_AGE else v  # noqa: E731
@@ -758,6 +853,10 @@ def parse_status(payload: bytes) -> Status:
         st.wave.append(WaveStatus(w[0], w[1], w[2], w[4], w[5], w[6], w[7], _finite_or_none(w[8]),
                                   _finite_or_none(w[9]), _finite_or_none(w[10]), _finite_or_none(w[11]),
                                   _finite_or_none(w[12]), w[13], w[14]))
+    if len(p) >= STATUS_BYTES:
+        m = _STATUS_MINOR2.unpack_from(p, STATUS_MINOR1_BYTES)
+        st.board = BoardLoad(None if m[1] == 0xFF else m[1], m[2], None if m[4] == 0xFFFF else m[4] / 10.0,
+                             m[5], m[6], m[7], m[8])
     return st
 
 
@@ -829,10 +928,21 @@ class McpEntry:
     def unit_name(self) -> str:
         return UNIT_NAMES.get(self.unit, f"unit {self.unit}")
 
+    @property
+    def engineering(self) -> bool:
+        """Calibrated in kg or psi: `value` is then the raw volts behind it."""
+        return self.unit in (1, 2)
+
+    @property
+    def raw_volts_where(self) -> str:
+        """Where `value` is measured: load cells at the ADC pin (the
+        calibration's input), the chamber PT at its connector."""
+        return "ADC pin" if self.unit == 1 else "connector"
+
     def to_dict(self) -> dict:
         d = asdict(self)
         d.update(valid=self.valid, over_high=self.over_high, over_low=self.over_low,
-                 unit_name=self.unit_name, reason_name=self.reason_name)
+                 unit_name=self.unit_name, reason_name=self.reason_name, raw_volts_where=self.raw_volts_where)
         return d
 
 
@@ -851,6 +961,7 @@ class Sample:
     acq_ready: int = 0                    # PART_* running.
     dac_active: int = 0                   # Bit c: DAC channel c on.
     dac_setpoint_v: list[float | None] = field(default_factory=lambda: [None, None])  # Commanded, P10 volts.
+    kg50_input: int | None = None         # Minor 2: 0 P8/CH1, 1 P6 differential/CH9.
 
     @property
     def analog_named(self) -> dict[str, float | None]:
@@ -864,7 +975,7 @@ class Sample:
                        for n, u, v in zip(ANALOG_NAMES, ANALOG_UNITS, self.analog)],
             "dac_output_v": list(self.dac_output_v), "dac_readback_v": list(self.dac_readback_v),
             "minor": self.minor, "acq_ready": self.acq_ready, "dac_active": self.dac_active,
-            "dac_setpoint_v": list(self.dac_setpoint_v),
+            "dac_setpoint_v": list(self.dac_setpoint_v), "kg50_input": self.kg50_input,
         }
 
 
@@ -885,7 +996,8 @@ def encode_sample(s: Sample) -> bytes:
     for c in range(DAC_CHANNELS):
         out += struct.pack("<ff", _f(s.dac_output_v[c]), _f(s.dac_readback_v[c]))
     if s.minor >= 1:
-        out += struct.pack("<BBBxff", s.minor, s.acq_ready, s.dac_active,
+        out += struct.pack("<BBBBff", s.minor, s.acq_ready, s.dac_active,
+                           0xFF if s.kg50_input is None or s.minor < 2 else s.kg50_input,
                            _f(s.dac_setpoint_v[0]), _f(s.dac_setpoint_v[1]))
     return bytes(out)
 
@@ -906,7 +1018,8 @@ def parse_sample(payload: bytes) -> Sample:
                [_finite_or_none(dac[0]), _finite_or_none(dac[2])],
                [_finite_or_none(dac[1]), _finite_or_none(dac[3])])
     if len(p) >= SAMPLE_BYTES:
-        s.minor, s.acq_ready, s.dac_active, sp0, sp1 = struct.unpack_from("<BBBxff", p, SAMPLE_BASE_BYTES)
+        s.minor, s.acq_ready, s.dac_active, kg50, sp0, sp1 = struct.unpack_from("<BBBBff", p, SAMPLE_BASE_BYTES)
+        s.kg50_input = kg50 if s.minor >= 2 and kg50 != 0xFF else None
         s.dac_setpoint_v = [_finite_or_none(sp0), _finite_or_none(sp1)]
     return s
 

@@ -29,7 +29,10 @@ extern "C" {
  *   1: INFO + bench waveform limits; STATUS + acquisition health and each
  *      DAC channel's applied waveform; SAMPLE + per-channel invalid reason
  *      and commanded DAC levels; SET_WAVE. */
-#define DAQ_BENCH_MINOR 1U
+#define DAQ_BENCH_MINOR 2U
+/*   2: STATUS + KG50 input (and who set it), thread CPU load and the
+ *      acquisition cycle time/overruns; SAMPLE + the KG50 input; entry
+ *      reason 6 (not selected); SET_KG50. */
 #define DAQ_BENCH_HEADER_BYTES 7U
 #define DAQ_BENCH_CRC_BYTES 4U
 #define DAQ_BENCH_PAYLOAD_MAX 320U
@@ -42,12 +45,14 @@ extern "C" {
 #define DAQ_BENCH_STREAM 0x04U      /* u16 rate_hz (0 = stop) -> STREAM_ACK, then SAMPLEs */
 #define DAQ_BENCH_SET_DAC 0x05U     /* -> DAC_RESULT */
 #define DAQ_BENCH_SET_WAVE 0x06U    /* -> DAC_RESULT (minor 1) */
+#define DAQ_BENCH_SET_KG50 0x07U    /* -> KG50_RESULT (minor 2) */
 #define DAQ_BENCH_REPLY 0x80U
 #define DAQ_BENCH_INFO (DAQ_BENCH_HELLO | DAQ_BENCH_REPLY)
 #define DAQ_BENCH_STATUS (DAQ_BENCH_GET_STATUS | DAQ_BENCH_REPLY)
 #define DAQ_BENCH_SAMPLE (DAQ_BENCH_READ | DAQ_BENCH_REPLY)
 #define DAQ_BENCH_STREAM_ACK (DAQ_BENCH_STREAM | DAQ_BENCH_REPLY)
 #define DAQ_BENCH_DAC_RESULT (DAQ_BENCH_SET_DAC | DAQ_BENCH_REPLY)
+#define DAQ_BENCH_KG50_RESULT (DAQ_BENCH_SET_KG50 | DAQ_BENCH_REPLY)
 #define DAQ_BENCH_ERROR 0xFFU       /* u8 code, u8 request type, u8 board version */
 
 typedef enum {
@@ -83,12 +88,15 @@ typedef enum {
   DAQ_BENCH_REASON_MCP_FAULT = 2,    /* MCP3564R bring-up failed; retrying (STATUS says why). */
   DAQ_BENCH_REASON_MCP_RECOVERING = 3, /* Frame engine fault; device being re-initialised. */
   DAQ_BENCH_REASON_NO_SAMPLE = 4,    /* Running, but no conversion of this channel yet. */
-  DAQ_BENCH_REASON_STALE = 5         /* Last conversion older than 65.5 s. */
+  DAQ_BENCH_REASON_STALE = 5,        /* Last conversion older than 65.5 s. */
+  DAQ_BENCH_REASON_NOT_SELECTED = 6  /* CH9 (P6 differential) while the KG50 input is P8 (CH1): not scanned. */
 } daq_bench_reason_t;
 /* Acquisition parts (STATUS ready/tried, SAMPLE acq byte). */
 #define DAQ_BENCH_PART_ADC 0x01U
 #define DAQ_BENCH_PART_MCP 0x02U
-uint8_t daq_bench_mcp_reason(uint8_t ready, uint8_t tried, uint8_t recovery_needed, uint8_t flags,
+/* kg50_input: 0 AMP2/P8 (CH1), 1 P6 differential (CH9), 0xFF unknown. */
+uint8_t daq_bench_mcp_reason(uint8_t channel, uint8_t kg50_input, uint8_t ready, uint8_t tried,
+                             uint8_t recovery_needed, uint8_t flags,
                              uint16_t age_ms);
 
 typedef enum { DAQ_BENCH_UNIT_V = 0, DAQ_BENCH_UNIT_KG = 1, DAQ_BENCH_UNIT_PSI = 2 } daq_bench_unit_t;
@@ -118,6 +126,7 @@ typedef struct {
   float dac_readback_v[2];
   /* Minor 1. */
   uint8_t acq_ready;        /* DAQ_BENCH_PART_* running */
+  uint8_t kg50_input;       /* Minor 2: 0 P8/CH1, 1 P6/CH9 */
   uint8_t dac_active;       /* bit c: DAC channel c on */
   float dac_setpoint_v[2];  /* Commanded DC/offset, connector volts; NaN off */
 } daq_bench_sample_t;
@@ -176,6 +185,13 @@ typedef struct {
   } dac[2];
   daq_bench_acq_t acq;           /* Minor 1. */
   daq_bench_wave_t wave[2];      /* Minor 1. */
+  /* Minor 2. */
+  uint8_t kg50_input;            /* 0 AMP2/P8 (CH1), 1 P6 differential (CH9) */
+  uint8_t kg50_source;           /* DAQ_KG50_SOURCE_* bits: flash, station, bench */
+  uint16_t cpu_load_permille;    /* threads busy, last window; 0xFFFF none yet */
+  uint16_t cpu_window_ms;
+  uint16_t acq_cycle_ms, acq_cycle_max_ms; /* acquisition cycle, last / worst (period 2 ms) */
+  uint32_t acq_overruns;         /* cycles that took longer than the period */
 } daq_bench_status_t;
 
 /* Version 2.0 lengths, then the minor-1 lengths this firmware sends. */
@@ -185,10 +201,14 @@ typedef struct {
 #define DAQ_BENCH_INFO_BYTES (DAQ_BENCH_INFO_BASE_BYTES + 44U)
 #define DAQ_BENCH_STATUS_ACQ_BYTES 64U
 #define DAQ_BENCH_STATUS_WAVE_BYTES 40U
-#define DAQ_BENCH_STATUS_BYTES (DAQ_BENCH_STATUS_BASE_BYTES + DAQ_BENCH_STATUS_ACQ_BYTES + 2U * DAQ_BENCH_STATUS_WAVE_BYTES)
+#define DAQ_BENCH_STATUS_MINOR2_BYTES 16U
+#define DAQ_BENCH_STATUS_BYTES (DAQ_BENCH_STATUS_BASE_BYTES + DAQ_BENCH_STATUS_ACQ_BYTES + \
+                                2U * DAQ_BENCH_STATUS_WAVE_BYTES + DAQ_BENCH_STATUS_MINOR2_BYTES)
 #define DAQ_BENCH_SAMPLE_BYTES (DAQ_BENCH_SAMPLE_BASE_BYTES + 12U)
 #define DAQ_BENCH_SET_DAC_BYTES 12U
 #define DAQ_BENCH_SET_WAVE_BYTES 40U
+#define DAQ_BENCH_SET_KG50_BYTES 4U
+#define DAQ_BENCH_KG50_RESULT_BYTES 4U
 #define DAQ_BENCH_DAC_RESULT_BYTES 20U
 #define DAQ_BENCH_STREAM_BYTES 2U
 #define DAQ_BENCH_ERROR_BYTES 3U
@@ -286,6 +306,10 @@ typedef struct {
   void *user;
   /* Queues an accepted (range-checked) SET_WAVE; NULL: not supported. */
   void (*set_wave)(void *user, const daq_bench_set_wave_t *request);
+  /* Applies a KG50 input selection now (minor 2; NULL: not supported).
+   * Returns a daq_dac_result_t-style result (0 ok, 1/2 flight state, 8
+   * network up); *durable: flash holds the selection. */
+  uint8_t (*set_kg50)(void *user, uint8_t input, uint8_t *durable);
 } daq_bench_ops_t;
 
 #define DAQ_BENCH_REQUEST_QUEUE 4U

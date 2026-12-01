@@ -276,6 +276,77 @@ class DesktopUiTests(unittest.TestCase):
         self.assertEqual(self.client.holds, {})
 
 
+    def test_top_bar_never_wraps_and_record_keeps_its_place(self):
+        win = self.win
+        btn = win.rec_btn
+        width = btn.width()
+        offsets = {}
+        for w in (bench_qt.MIN_WINDOW[0], 1024, 1440, 1920):
+            win.resize(w, 900)
+            self.spin(0.15)
+            top = win.header.mapTo(win, QtCore.QPoint(0, 0)).y()
+            pos = btn.mapTo(win, QtCore.QPoint(0, 0))
+            # One row: the button sits in the header's row, and its distance
+            # from the window's right edge is the same at every width.
+            self.assertLess(abs(pos.y() - top), btn.height(), w)
+            offsets[w] = win.width() - (pos.x() + btn.width())
+            if w == bench_qt.MIN_WINDOW[0]:
+                narrow_hidden = win.pills.hidden_pills()
+                # Nothing is cut off at the minimum width.
+                self.assertLessEqual(pos.x() + btn.width(), win.header.mapTo(win, QtCore.QPoint(
+                    win.header.width(), 0)).x())
+                self.assertLessEqual(win.header.minimumSizeHint().width(), win.header.width())
+            for other in (win.port_box, win.rescan_btn, win.connect_btn):
+                self.assertLess(abs(other.mapTo(win, QtCore.QPoint(0, 0)).y() - pos.y()), 4, w)
+            # Visible pills stay left of the action group (no overlap).
+            right = win.actions.mapTo(win, QtCore.QPoint(0, 0)).x()
+            for pill in win.pills.pill_list:
+                if pill.isVisible():
+                    self.assertLessEqual(pill.mapTo(win, QtCore.QPoint(pill.width(), 0)).x(), right, w)
+        self.assertEqual(len(set(offsets.values())), 1, offsets)
+        self.assertTrue(narrow_hidden, "the narrowest window moves pills into the … menu")
+        self.assertTrue(win.pills.more.isHidden() is False or not win.pills.hidden_pills())
+        # Recording changes the text, never the width.
+        win._show_recording({"path": "x.csv", "rows": 12})
+        self.assertTrue(btn.text().startswith("■ Stop"))
+        self.assertEqual(btn.width(), width)
+        win._show_recording(None)
+        self.assertEqual((btn.text(), btn.width()), ("Record CSV", width))
+
+    def test_kg_and_psi_cards_show_raw_volts(self):
+        win = self.win
+        self.assertTrue(self.wait_for(lambda: len(win.buffer) >= 20))
+        for ch in (0, 1, 6, 9):
+            self.assertIn(f"mcp{ch}_v", win.cards, "raw volts charts are shown by default")
+        order = win.order
+        self.assertEqual(order.index("mcp0_v"), order.index("mcp0_cal") + 1)
+        card = win.cards["mcp0_cal"]
+        self.assertTrue(self.wait_for(lambda: card.sub.text().startswith("raw ") and card.sub.text().endswith(" V")))
+        card.vbtn.setChecked(True)
+        self.assertEqual((card.plot_key, card.unit.text()), ("mcp0_v", "V"))
+        self.assertTrue(self.wait_for(lambda: card.sub.text().startswith("calibrated ")))
+        card.vbtn.setChecked(False)
+        self.assertEqual((card.plot_key, card.unit.text()), ("mcp0_cal", "kg"))
+        # The tool's own CPU is labelled as such; the DAQ's needs 2.2 firmware.
+        self.assertTrue(self.wait_for(lambda: "Tool CPU" in win.perf.text()))
+        self.assertTrue(self.wait_for(lambda: win.p_cpu.text() == "DAQ CPU n/a"))
+        self.assertFalse(win.kg50_btn.isEnabled())
+
+    def test_new_series_appear_with_saved_settings(self):
+        s = QtCore.QSettings(str(Path(self.dir.name) / "old.ini"), QtCore.QSettings.Format.IniFormat)
+        old = [k for k in COLUMNS[4:] if not k.endswith("_v") or k.startswith("dac")]
+        s.setValue("order", old)
+        s.setValue("shown", ["mcp0_cal", "VIN_V"])
+        s.sync()
+        w = bench_qt.BenchWindow(None, s, Path(self.dir.name), simulate=True)
+        try:
+            self.assertIn("mcp0_v", w.shown)
+            self.assertNotIn("SAR_IN1", w.shown)
+            self.assertEqual(w.order.index("mcp6_v"), w.order.index("mcp6_cal") + 1)
+        finally:
+            w.close()
+            w.deleteLater()
+
     def test_waveform_mode_appears_only_with_board_support(self):
         import bench_waveforms
         win = self.win

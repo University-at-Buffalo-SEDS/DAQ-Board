@@ -49,6 +49,20 @@ SedsResult daq_calibration_poll(SedsRouter *router);
  * restored from flash; bit 8 the applied 50 kg input; 9 the MCP3564R
  * reference came from the station this boot; 10 it was restored from flash. */
 uint32_t daq_calibration_identity(uint32_t *flags);
+/* KG50 input (0: AMP2/P8 on CH1, 1: P6 differential on CH9) from the
+ * ST-Link bench: applied and persisted exactly like the station's
+ * DAQ_KG50_INPUT (the station re-sends its own value whenever this board
+ * reports another one, so the station still wins once the network is up).
+ * Callers gate it (network down). Returns 0 for a bad input; *durable is 1
+ * when flash holds the selection. */
+uint8_t daq_calibration_select_kg50_input_bench(uint8_t input, uint8_t *durable);
+/* Where the applied KG50 input came from this boot. */
+#define DAQ_KG50_SOURCE_RESTORED 0x1U /* flash at boot */
+#define DAQ_KG50_SOURCE_STATION 0x2U  /* the station's managed variable */
+#define DAQ_KG50_SOURCE_BENCH 0x4U    /* the ST-Link bench */
+uint8_t daq_calibration_kg50_source(void);
+/* Builds without telemetry have no station selection: the bench calls
+ * mcp3564r_request_kg50_input directly (nothing persisted). */
 #endif
 daq_calibration_t daq_calibration_current(void);
 float daq_calibration_apply_kg1000(float volts);

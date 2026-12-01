@@ -251,6 +251,25 @@ class BenchClient:
                 self.event("refused", f"OUT{ch + 1} {name}: {r.result_name}", channel=ch)
         return r
 
+    def set_kg50(self, input_: int | str) -> P.Kg50Result:
+        """Select the KG50 input (0/"p8": AMP2 on CH1, 1/"p6": the P6
+        differential on CH9), protocol minor 2. Allowed only while the
+        network is down (as the bench DAC); the board applies and persists it
+        exactly like the station's selection, and the station re-asserts its
+        own as soon as it is connected."""
+        info = self.require_info()
+        if info.minor < 2:
+            raise BenchError("this firmware cannot switch the KG50 input from the bench (protocol "
+                             f"2.{info.minor}): update the DAQ firmware")
+        value = P.KG50_INPUT_ARGS.get(str(input_).lower(), input_) if isinstance(input_, str) else input_
+        if value not in (0, 1):
+            raise BenchError(f"KG50 input must be p8 (CH1) or p6 (CH9), not {input_!r}")
+        r = P.parse_kg50_result(self.request(P.SET_KG50, P.build_set_kg50(value), expect=P.KG50_RESULT).payload)
+        self.event("kg50" if r.ok else "refused",
+                   f"KG50 input {P.kg50_input_name(value)}: {r.result_name}"
+                   + (" (saved)" if r.ok and r.durable else ""))
+        return r
+
     def off(self, channel: int) -> P.DacResult:
         self.holds.pop(channel, None)
         self.require_info()

@@ -106,6 +106,7 @@ python3 $T set-dac --channel 1 --volts 0.5 --hold 0    # Set once; the lease end
 python3 $T set-wave --channel 1 --waveform sine --offset 1.0 --amplitude 0.5 --frequency 10
 python3 $T set-wave --channel 0 --waveform chirp --offset 1.0 --amplitude 0.4 \
            --frequency 10 --frequency-stop 1000 --sweep-s 10 --log-sweep --hold 60
+python3 $T kg50-input p6                  # KG50 input: p6 (CH9, P6 differential) or p8 (CH1).
 python3 $T off                            # Both channels (or --channel N).
 python3 $T --port /dev/ttyACM0 info       # A port by name (COM5, /dev/cu.usbmodem1...).
 python3 $T --serial 0029001F info         # One of several ST-Links.
@@ -122,9 +123,10 @@ or SIGTERM turns off every output the tool is holding.
 `daq_bench.py ui` (or `--simulate ui`) opens a native window
 (PySide6 + pyqtgraph) in the ground station's dark theme and colours. It
 streams at `--rate` (default 20 Hz, the firmware's maximum) and keeps
-`--history` seconds (default 600). Screenshot description: a status row of
-pills along the top (link, board uptime, frames ok/bad, network state, VDDA,
-MCP3564R temperature, Record CSV); the Charts tab fills the left with a grid
+`--history` seconds (default 600). Screenshot description: one top row with
+the title, status pills (link, network state, DAQ CPU, board uptime, VDDA,
+MCP3564R temperature, frames ok/bad) and, pinned at the right, the port
+picker, Rescan, Connect/Disconnect and Record CSV; the Charts tab fills the left with a grid
 of dark cards, one per channel, each with a coloured dot and name, the
 current value large with its unit, a live line chart (time axis in seconds
 before now, auto-scaled Y) and min / max / mean over the window underneath;
@@ -134,7 +136,9 @@ may drive the DAC, red with the reason when not) and one box per output.
 - **Window size**: it opens inside the available area of the screen it
   appears on (below the macOS menu bar, clear of the Dock, in logical
   pixels on HiDPI), centred, and resizes freely down to 720×460: the top
-  rows wrap, the charts scroll and pick as many columns as fit, and the DAC
+  row never wraps (pills that do not fit move into its "…" menu; the
+  action buttons keep their place and size, and Record CSV shows the
+  recording time in place), the toolbar row wraps, the charts scroll and pick as many columns as fit, and the DAC
   panel sits in a splitter (drag it, or View → Show DAC panel) with its own
   scroll bar. The last size and position are restored, pulled back onto a
   screen if its monitor is gone. **View → Fit to screen** (Ctrl+0 / ⌘0)
@@ -145,7 +149,11 @@ may drive the DAC, red with the reason when not) and one box per output.
   when exactly one ST-Link appears. Switching or disconnecting turns the
   held outputs off first.
 - **Channels**: every MCP3564R channel in engineering units (calibrated kg /
-  psi / V from the board) and, hidden by default, its pin volts; the 17 STM32
+  psi / V from the board); for the kg and psi channels (CH0, CH1, CH9, the
+  chamber CH6) also the raw volts behind them as their own charts (shown by
+  default; load cells at the ADC pin, the chamber at its connector), the
+  raw volts under the value on the kg/psi card, and a **Chart V** toggle on
+  that card; every channel's pin volts (hidden by default); the 17 STM32
   analog values (V / A); VDDA and the MCP3564R die temperature; for each DAC
   output (both OUT1 and OUT2) the commanded level and the ADC4 readback in
   P10 connector volts, each on its own chart with the **set point (or the
@@ -188,10 +196,18 @@ may drive the DAC, red with the reason when not) and one box per output.
   waveforms show DC only. Fields STATUS adds per channel are listed under
   it. Refusals (host limit check, board result such as "refused: network
   up") appear in red under the output.
+- **KG50 input** box (under the DAC outputs): switch the 50 kg load cell
+  between P8 (CH1) and the P6 differential (CH9), firmware 2.2+, only while
+  the network is down; the station's selection wins once it is connected
+  (docs/stlink-bench.md, "KG50 input").
+- **CPU**: the toolbar's "Tool CPU" is this computer's bench-tool process;
+  the **DAQ CPU** pill is the board's own thread load over the last second
+  (firmware 2.2+; its tooltip adds the acquisition cycle time and overruns).
 - **Record CSV** writes every sample from then on to
-  `daq_bench_YYYYmmdd_HHMMSS.csv` in `--record-dir` (never overwritten).
-- With `--simulate`, a "simulate CAN traffic" switch shows the network
-  lock-out.
+  `daq_bench_YYYYmmdd_HHMMSS.csv` in `--record-dir` (never overwritten),
+  including each MCP channel's raw volts (`mcpN_v`) and ADC code
+  (`mcpN_code`).
+- With `--simulate`, a "sim CAN" switch shows the network lock-out.
 
 Serial I/O runs in a worker thread, so the window never waits on the link.
 Closing the window, Ctrl-C or SIGTERM turns every held output off; if the

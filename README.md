@@ -196,9 +196,12 @@ ADC channel (MCP3564R codes, pin volts, load-cell raw and calibrated values,
 STM32 analog inputs, VDDA, both DAC readbacks), plots every channel live in a
 desktop window (`python3 tools/daq_bench/daq_bench.py ui`: it sets up its venv
 and finds the ST-Link by itself), and drives the DAC with a DC level or any
-built-in waveform the station can play (`set-wave`), within the same limit.
-`status` reports acquisition health: which parts run, why the others do not,
-and when the board retries them. It uses the STLINK-V3 virtual COM port on J4
+built-in waveform the station can play (`set-wave`), within the same limit,
+and switches the KG50 input between P8 and the P6 differential
+(`kg50-input`, network down only; the station's choice wins once it is
+connected). `status` reports acquisition health (which parts run, why the
+others do not, when the board retries them), the KG50 input and the DAQ's
+own thread CPU load. It uses the STLINK-V3 virtual COM port on J4
 (USART1, 115200 8N1); the firmware stays silent until the tool talks to it.
 The network always has priority: the bench may drive the DAC only after 3 s
 without CAN traffic, and any CAN traffic turns bench outputs off. See

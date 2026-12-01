@@ -91,7 +91,7 @@ Builds without telemetry or without the CAN transport report
 `dac_control = 0` and answer every SET_DAC with result `0xF0`
 (unavailable); reading channels still works.
 
-## Protocol, version 2 (minor 1)
+## Protocol, version 2 (minor 2)
 
 Version 2 made every DAC level connector volts and added the output gain
 to INFO; a version-1 host (whose levels were pin volts) gets ERROR 1.
@@ -104,6 +104,12 @@ reason). The host tool accepts the 2.0 lengths (older firmware: the new
 fields read as absent) and any length from the 2.1 one up, so a later minor
 can append again. A 2.0 host refuses the longer replies: update the tool
 with the firmware.
+
+Minor 2 appends 16 bytes to STATUS (224 → 240: the KG50 input and who set
+it, the DAQ's thread CPU load, the acquisition cycle time and overruns),
+uses SAMPLE byte 304 for the KG50 input, adds the invalid reason 6 (not
+selected) and the SET_KG50 request (0x07 → KG50_RESULT 0x87). The minor
+bytes of the INFO, STATUS and SAMPLE extensions read 2.
 
 All integers little endian; `f32` is IEEE-754 binary32.
 
@@ -134,6 +140,7 @@ costs only its own bytes.
 | STREAM | 0x04 | u16 rate_hz (0 stops; at most 20) | STREAM_ACK 0x84 (u16 rate), then SAMPLE frames carrying the STREAM's sequence |
 | SET_DAC | 0x05 | 12 bytes, below | DAC_RESULT 0x85 |
 | SET_WAVE | 0x06 | 40 bytes, below (minor 1) | DAC_RESULT 0x85 |
+| SET_KG50 | 0x07 | 4 bytes, below (minor 2) | KG50_RESULT 0x87 |
 | — | 0xFF | ERROR: u8 code, u8 request type, u8 board protocol version | |
 
 Error codes: 1 version mismatch (the frame's version byte is not the board's;
@@ -202,7 +209,7 @@ Hosts take the DAC limits from INFO; they are the board's own constants.
 Check the gain against the hardware: a board built with gain 1 but fitted
 with the x2 U19 rework puts twice the requested level on P10.
 
-### STATUS (224 bytes; 80 from a 2.0 board)
+### STATUS (240 bytes; 224 from a 2.1 board, 80 from a 2.0 board)
 
 | Offset | Type | Field |
 |---|---|---|
@@ -276,6 +283,29 @@ below explains each code.
 | +32 | u32 | staircase dwell ms |
 | +36 | u32 | chirp sweep ms |
 
+Minor 2:
+
+| Offset | Type | Field |
+|---|---|---|
+| 224 | u8 | minor (2) |
+| 225 | u8 | KG50 input now scanned: 0 AMP2/P8 (CH1), 1 P6 differential (CH9) |
+| 226 | u8 | who set it this boot: bit 0 restored from flash, bit 1 the station, bit 2 the bench (none: firmware default P8) |
+| 227 | u8 | reserved |
+| 228 | u16 | DAQ thread CPU load, per mille, over the window below (0xFFFF: no window yet) |
+| 230 | u16 | that window, ms (about 1 s) |
+| 232 | u16 | latest acquisition cycle, ms (the period is 2 ms) |
+| 234 | u16 | longest acquisition cycle since boot, ms |
+| 236 | u32 | acquisition cycles that overran the period |
+
+The CPU load comes from ThreadX's context-switch hooks
+(`TX_ENABLE_EXECUTION_CHANGE_NOTIFY`, `Core/Src/board_cpu_load.c`): each
+switch adds the SysTick cycles the thread ran (about 20 instructions per
+switch; SysTick keeps counting in the WFI idle wait). Busy means a thread
+ran, including interrupts that preempted it; interrupts taken while idle
+count as idle. Over SWD: `g_cpu_busy_cycles` (modulo 2^32, take
+differences against SysTick time) and `g_cpu_load_permille` (the latest
+window).
+
 ### SAMPLE (313 bytes; 301 from a 2.0 board)
 
 | Offset | Type | Field |
@@ -289,7 +319,7 @@ below explains each code.
 | +0 | u8 | MCP3564R channel (0..7, 9 = P6 differential) |
 | +1 | u8 | flags: bit 0 valid, bit 1 over range high, bit 2 over range low |
 | +2 | u8 | unit of `calibrated`: 0 V, 1 kg, 2 psi |
-| +3 | u8 | minor 1: why the entry has no current value: 0 ok, 1 acquisition not initialised, 2 MCP3564R bring-up failed (STATUS says why; retrying), 3 MCP3564R recovering from a fault, 4 no conversion of this channel yet, 5 older than 65.5 s (0 from a 2.0 board) |
+| +3 | u8 | minor 1: why the entry has no current value: 0 ok, 1 acquisition not initialised, 2 MCP3564R bring-up failed (STATUS says why; retrying), 3 MCP3564R recovering from a fault, 4 no conversion of this channel yet, 5 older than 65.5 s, 6 (minor 2) not selected: CH9 while the KG50 input is P8 (0 from a 2.0 board) |
 | +4 | u16 | age of the conversion, ms (65535 = older or never) |
 | +6 | i32 | ADC code |
 | +10 | f32 | ADC-pin volts |
@@ -302,7 +332,7 @@ below explains each code.
 | 301 | u8 | minor (1) |
 | 302 | u8 | acquisition parts running (as STATUS byte 81) |
 | 303 | u8 | DAC channels on: bit c = channel c |
-| 304 | u8 | reserved |
+| 304 | u8 | minor 2: the KG50 input now scanned (0 P8/CH1, 1 P6/CH9; reserved in minor 1) |
 | 305 | 2 x f32 | per DAC channel: commanded level (DC level or waveform offset), P10 connector volts; NaN when off |
 
 DAC readback: both outputs have one. DAC1_OUT1 (PA4) and DAC1_OUT2 (PA5) are
@@ -322,7 +352,12 @@ P6/P5 inputs, CH6/CH7 HVAIN1/2 (x11 divider; the chamber channel is
 calibrated to psi), CH9 the P6 differential (PGA x16) KG50 input. MCP values
 are the latest single conversion (not the network's median bins); STM32
 analog values refresh every 100 ms. An MCP channel the current acquisition
-profile does not scan stays invalid. MCP volts use the configured reference
+profile does not scan stays invalid. CH9 in particular is converted only
+while the P6 differential is the selected KG50 input (reason 6 otherwise);
+see "KG50 input" below. For CH0, CH1, CH9 (kg) and the chamber channel (psi)
+`value` is the raw volts the calibration started from: load cells at the ADC
+pin, the chamber PT at its connector; the tool shows it beside the kg/psi
+value and records it (with the code) in its CSV. MCP volts use the configured reference
 (nominal 2.4 V; the current board's reference is about 2.2 V until its
 repair), exactly like SEDSnet and SD.
 
@@ -391,6 +426,40 @@ lease without restarting the waveform or its phase.
 | 28 | u32 | staircase dwell ms per step |
 | 32 | u32 | chirp sweep ms |
 | 36 | u32 | request id, nonzero |
+
+### SET_KG50 (4 bytes) and KG50_RESULT (4 bytes), minor 2
+
+SET_KG50: byte 0 the input (0 AMP2/P8 on CH1, 1 the P6 differential on CH9),
+bytes 1–3 reserved. KG50_RESULT: byte 0 result (0 OK, 1 refused: flight
+state, 8 refused: network up, 0xF0 not supported), byte 1 the requested
+input, byte 2 = 1 when flash now holds it, byte 3 reserved.
+
+## KG50 input (why CH9 can be blank)
+
+The 50 kg load cell is wired to one of two inputs, chosen by the station's
+managed variable `DAQ_KG50_INPUT`: AMP2/P8 (MCP CH1, the default) or the P6
+bridge read differentially at PGA x16 (scan item CH9). The frame engine
+gives the selected input the KG50 slot in every frame; the other input is
+only as useful as its wiring:
+
+- CH1 (AMP2/P8) is an ordinary single-ended input, so when P6 is selected it
+  stays in the 10 ms auxiliary rotation and is reported in volts.
+- CH9 is not a pin but the P6 pair converted differentially at gain 16. It
+  is not scanned while P8 is selected: its legs CH2 and CH3 are always
+  scanned single-ended (and checked for balance), and adding a gain-16
+  differential conversion to the auxiliary rotation would put a second
+  "KG50" record with a different meaning into SD and the network for an
+  input that is usually not wired. So with the default selection CH9 shows
+  reason 6, "not selected".
+
+The bench can switch the input (`kg50-input p6`, or the KG50 box in the
+desktop UI) with the DAC's bench rule: only while the network is down (no
+CAN traffic for 3 s) and with no cached flight state outside Startup/Idle.
+It goes through the station's own selection path and is persisted the same
+way, so the board boots on it when no station is connected; as soon as the
+station is connected it re-sends its own selection whenever the board
+reports another one, so the station's setting wins. STATUS reports who set
+the input this boot.
 
 ## Troubleshooting: every MCP3564R channel invalid
 

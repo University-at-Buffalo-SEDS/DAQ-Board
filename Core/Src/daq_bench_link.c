@@ -3,6 +3,9 @@
 #ifdef DAQ_BENCH_LINK
 
 #include "daq_acq_health.h"
+#include "board_cpu_load.h"
+#include "daq_calibration.h"
+#include "mcp3564r.h"
 #include "daq_adc1.h"
 #include "daq_bench_proto.h"
 #include "daq_dac.h"
@@ -20,6 +23,7 @@
  * transport is built, and then this file is not. Interrupt-driven at NVIC
  * priority 6: the priority-0 acquisition interrupts never wait for it. */
 extern UART_HandleTypeDef huart1;
+extern volatile uint32_t g_daq_cycle_elapsed_ticks, g_daq_cycle_max_ticks, g_daq_sample_overrun_count;
 
 #define BENCH_RX_CHUNK 32U
 #define BENCH_RING 512U
@@ -175,6 +179,17 @@ static void op_status(void *user, daq_bench_status_t *out)
       .mcp_scans_timed_out = h.mcp_scans_timed_out, .mcp_status_faults = h.mcp_status_faults,
       .mcp_recoveries = h.mcp_recoveries, .mcp_recovery_failures = h.mcp_recovery_failures,
       .mcp_dma_timeouts = h.mcp_dma_timeouts};
+  out->kg50_input = mcp3564r_kg50_input();
+#ifdef TELEMETRY_ENABLED
+  out->kg50_source = daq_calibration_kg50_source();
+#endif
+  board_cpu_load_t cpu;
+  board_cpu_load(1000U, &cpu);
+  out->cpu_load_permille = cpu.load_permille;
+  out->cpu_window_ms = cpu.window_ms;
+  out->acq_cycle_ms = (uint16_t)(g_daq_cycle_elapsed_ticks > 0xFFFFU ? 0xFFFFU : g_daq_cycle_elapsed_ticks);
+  out->acq_cycle_max_ms = (uint16_t)(g_daq_cycle_max_ticks > 0xFFFFU ? 0xFFFFU : g_daq_cycle_max_ticks);
+  out->acq_overruns = g_daq_sample_overrun_count;
 }
 
 static void op_sample(void *user, daq_bench_sample_t *out)
@@ -191,13 +206,14 @@ static void op_sample(void *user, daq_bench_sample_t *out)
   out->mcp_temp_c = (h.ready & DAQ_BENCH_PART_MCP) ? data.mcp_temp_c : NAN;
   out->vdda_v = daq_adc1_vref_v();
   out->acq_ready = h.ready;
+  out->kg50_input = mcp3564r_kg50_input();
   for (unsigned i = 0U; i < DAQ_BENCH_MCP_CHANNELS; ++i) {
     out->mcp[i] = data.mcp[i];
     out->mcp[i].channel = i < 8U ? (uint8_t)i : 9U;
     const uint32_t age = now - data.mcp_ms[i];
     out->mcp[i].age_ms = (data.mcp[i].flags & DAQ_BENCH_MCP_VALID) && age < 65535U ? (uint16_t)age : 65535U;
-    out->mcp[i].reason = daq_bench_mcp_reason(h.ready, h.tried, h.mcp_recovery_needed, out->mcp[i].flags,
-                                              out->mcp[i].age_ms);
+    out->mcp[i].reason = daq_bench_mcp_reason(out->mcp[i].channel, out->kg50_input, h.ready, h.tried,
+                                              h.mcp_recovery_needed, out->mcp[i].flags, out->mcp[i].age_ms);
   }
   memcpy(out->analog, data.analog, sizeof(out->analog));
   for (unsigned c = 0U; c < 2U; ++c) {
@@ -220,6 +236,27 @@ static void op_set_wave(void *user, const daq_bench_set_wave_t *w)
   daq_dac_command_t command;
   daq_bench_wave_command(w, &command);
   daq_dac_submit_bench_command(&command);
+}
+
+/* KG50 input from the bench: the DAC's bench gate (network down, and a
+ * cached flight state, if any, Startup or Idle), then the station's own
+ * selection path, persisted alike. */
+static uint8_t op_set_kg50(void *user, uint8_t input, uint8_t *durable)
+{
+  (void)user;
+  daq_dac_bench_info_t info;
+  daq_dac_bench_info(&info);
+  const bool has_state = flight_state_cache_has_value();
+  const uint8_t state = has_state ? flight_state_cache_value() : DAQ_DAC_STATE_UNKNOWN;
+  const daq_dac_result_t gate = daq_dac_bench_gate(info.network_up != 0U, has_state, state);
+  if (gate != DAQ_DAC_RESULT_OK) return (uint8_t)gate;
+#ifdef TELEMETRY_ENABLED
+  return daq_calibration_select_kg50_input_bench(input, durable) ? DAQ_DAC_RESULT_OK : DAQ_DAC_RESULT_BAD_REQUEST;
+#else
+  mcp3564r_request_kg50_input(input);
+  *durable = 0U;
+  return DAQ_DAC_RESULT_OK;
+#endif
 }
 
 static bool op_dac_done(void *user, uint8_t channel, uint32_t request_id, uint8_t *result,
@@ -275,7 +312,7 @@ static void bench_thread_entry(ULONG argument)
 {
   (void)argument;
   static const daq_bench_ops_t ops = {op_limits, op_status, op_sample, op_set_dac, op_dac_done,
-                                      op_session_end, NULL, op_set_wave};
+                                      op_session_end, NULL, op_set_wave, op_set_kg50};
   daq_bench_server_init(&g_server, &ops);
   uint32_t window_ms = HAL_GetTick(), window_errors = g_daq_bench_rx_errors, paused_until = 0U;
   uint8_t paused = 0U;

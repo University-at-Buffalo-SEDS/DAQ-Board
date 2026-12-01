@@ -76,6 +76,7 @@ QLabel#banner {{ border-radius: 10px; padding: 8px 12px; border: 1px solid {LINE
 QLabel#banner[tone="ok"] {{ color: {OK}; border-color: #2f6f5a; }}
 QLabel#banner[tone="bad"] {{ color: {BAD_FG}; background: {BAD_BG}; border-color: {BAD_LINE}; }}
 QLabel#msg[tone="bad"] {{ color: {BAD_FG}; }}
+QPushButton[tone="bad"] {{ color: {BAD_FG}; background: {BAD_BG}; border-color: {BAD_LINE}; }}
 QLabel#msg[tone="ok"] {{ color: {OK}; }}
 QPushButton, QToolButton {{ background: #162235; border: 1px solid #42536d; border-radius: 8px;
     padding: 5px 12px; color: #f3f7ff; font-weight: 600; }}
@@ -144,6 +145,7 @@ class BenchWorker(QtCore.QObject):
     dac_reply = QtCore.Signal(int, bool, str)
     record_reply = QtCore.Signal(int, dict)
     wave_started = QtCore.Signal(int, str, dict, int)
+    kg50_reply = QtCore.Signal(bool, str)
 
     def __init__(self, app: BenchApp) -> None:
         super().__init__()
@@ -215,6 +217,13 @@ class BenchWorker(QtCore.QObject):
     def record(self, action: str) -> None:
         status, body = self.app.record(action)
         self.record_reply.emit(status, body)
+        self.state.emit(self.app.state())
+
+    @QtCore.Slot(int)
+    def set_kg50(self, input_: int) -> None:
+        status, body = self.app.set_kg50(input_)
+        self.kg50_reply.emit(status == 200 and bool(body.get("ok")),
+                             body.get("message") or body.get("error") or f"error {status}")
         self.state.emit(self.app.state())
 
     @QtCore.Slot(bool)
@@ -289,6 +298,19 @@ class ChartCard(QtWidgets.QFrame):
         close.clicked.connect(lambda: self.hide_requested.emit(self.key))
         head.addWidget(self.dot)
         head.addWidget(self.name, 1)
+        # kg / psi channels: the raw volts behind the value, and a toggle to
+        # chart those volts instead.
+        self.volts_key = series.get("volts")
+        self.chart_volts = False
+        self.vbtn = None
+        if self.volts_key:
+            self.vbtn = QtWidgets.QToolButton()
+            self.vbtn.setObjectName("flat")
+            self.vbtn.setText("Chart V")
+            self.vbtn.setCheckable(True)
+            self.vbtn.setToolTip("Chart the raw volts instead of the calibrated value")
+            self.vbtn.toggled.connect(self.set_chart_volts)
+            head.addWidget(self.vbtn)
         head.addWidget(self.ybtn)
         head.addWidget(close)
         lay.addLayout(head)
@@ -301,6 +323,10 @@ class ChartCard(QtWidgets.QFrame):
         self.flag = _label("", muted=True)
         row.addWidget(self.flag)
         lay.addLayout(row)
+        self.sub = _label("", muted=True)
+        self.sub.setStyleSheet("font-size:11px;")
+        self.sub.setVisible(bool(self.volts_key))
+        lay.addWidget(self.sub)
         self.plot = _plot_widget(100)
         self.curve = self.plot.getPlotItem().plot(connect="finite")
         self.setpoint = None
@@ -320,8 +346,23 @@ class ChartCard(QtWidgets.QFrame):
         self.curve.setPen(pg.mkPen(color, width=LINE_WIDTH))
 
     def set_unit(self, unit: str) -> None:
-        if self.unit.text() != unit:
-            self.unit.setText(unit)
+        self.series["unit"] = unit
+        shown = "V" if self.chart_volts else unit
+        if self.unit.text() != shown:
+            self.unit.setText(shown)
+
+    @property
+    def plot_key(self) -> str:
+        return self.volts_key if self.chart_volts and self.volts_key else self.key
+
+    def set_chart_volts(self, on: bool) -> None:
+        self.chart_volts = bool(on and self.volts_key)
+        if self.vbtn is not None and self.vbtn.isChecked() != self.chart_volts:
+            self.vbtn.setChecked(self.chart_volts)
+        self.unit.setText("V" if self.chart_volts else self.series.get("unit", ""))
+        self.fixed = None
+        self.ybtn.setText("Y auto")
+        self.range_changed.emit(self.key)
 
     def set_auto(self) -> None:
         self.fixed = None
@@ -690,6 +731,73 @@ class DacBox(QtWidgets.QGroupBox):
 
 # ---- main window ---------------------------------------------------------------------------
 
+class PillBar(QtWidgets.QWidget):
+    """Status pills in one row. Pills that do not fit are hidden, in order
+    from the last, and listed in a "…" button's menu; the bar never wraps and
+    never pushes its neighbours."""
+
+    def __init__(self, pills: list[QtWidgets.QLabel]) -> None:
+        super().__init__()
+        self.pill_list = pills
+        lay = QtWidgets.QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        for pl in pills:
+            lay.addWidget(pl)
+        self.more = QtWidgets.QToolButton()
+        self.more.setObjectName("flat")
+        self.more.setText("…")
+        self.more.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.more.setMenu(QtWidgets.QMenu(self.more))
+        self.more.menu().aboutToShow.connect(self._fill_menu)
+        lay.addWidget(self.more)
+        lay.addStretch(1)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
+        # Room for the "…" button at least, so hidden pills stay reachable.
+        self.setMinimumWidth(self.more.sizeHint().width())
+        # Owned by the bar: never fires after it is deleted.
+        self._later = QtCore.QTimer(self)
+        self._later.setSingleShot(True)
+        self._later.setInterval(0)
+        self._later.timeout.connect(self.relayout)
+
+    def hidden_pills(self) -> list[QtWidgets.QLabel]:
+        return [pl for pl in self.pill_list if pl.isHidden()]
+
+    def _fill_menu(self) -> None:
+        m = self.more.menu()
+        m.clear()
+        for pl in self.hidden_pills():
+            m.addAction(pl.text()).setToolTip(pl.toolTip())
+
+    def relayout(self) -> None:
+        avail = self.width()
+        gap = self.layout().spacing()
+        more_w = self.more.sizeHint().width() + gap
+        widths = [pl.sizeHint().width() + gap for pl in self.pill_list]
+        n = len(widths)
+        if sum(widths) > avail:
+            n, used = 0, more_w
+            for w in widths:
+                if used + w > avail:
+                    break
+                used += w
+                n += 1
+        for i, pl in enumerate(self.pill_list):
+            pl.setVisible(i < n)
+        self.more.setVisible(n < len(widths))
+        self.more.setToolTip(" · ".join(pl.text() for pl in self.pill_list[n:]))
+
+    def resizeEvent(self, e) -> None:  # noqa: N802
+        super().resizeEvent(e)
+        self.relayout()
+
+    def event(self, e) -> bool:
+        if e.type() == QtCore.QEvent.Type.LayoutRequest:
+            self._later.start()
+        return super().event(e)
+
+
 class FlowLayout(QtWidgets.QLayout):
     """Widgets left to right, wrapping onto new rows when the width runs
     out (Qt's flow-layout example), so the top rows never force a width."""
@@ -830,6 +938,7 @@ class BenchWindow(QtWidgets.QMainWindow):
     request_off = QtCore.Signal(int)
     request_record = QtCore.Signal(str)
     request_sim = QtCore.Signal(bool)
+    request_kg50 = QtCore.Signal(int)
     request_connect = QtCore.Signal(str)
     request_disconnect = QtCore.Signal()
     connected_ok = QtCore.Signal()
@@ -910,12 +1019,23 @@ class BenchWindow(QtWidgets.QMainWindow):
         if s is None:
             return
         order = s.value("order")
+        new: set[str] = set()
         if isinstance(order, list):
             known = [k for k in order if k in self.series_by_key]
-            self.order = known + [k for k in self.order if k not in known]
+            new = {k for k in self.order if k not in known}
+            # A series new to these settings goes next to the one it belongs
+            # to (a channel's raw volts after its calibrated value).
+            merged = list(known)
+            for k in self.order:
+                if k in new:
+                    of = self.series_by_key[k].get("of")
+                    merged.insert(merged.index(of) + 1 if of in merged else len(merged), k)
+            self.order = merged
         shown = s.value("shown")
         if isinstance(shown, list):
             self.shown = {k for k in shown if k in self.series_by_key}
+            # New series take their default visibility (raw volts: shown).
+            self.shown |= {k for k in new if self.series_by_key[k]["show"]}
         try:
             self.window_s = int(s.value("window", self.window_s))
         except (TypeError, ValueError):
@@ -1022,8 +1142,14 @@ class BenchWindow(QtWidgets.QMainWindow):
         return _label(text, name="pill")
 
     def _build_header(self) -> QtWidgets.QWidget:
-        box, h = _flow_widget()
+        """One row that never wraps: the title, the status pills (they give
+        way first: the ones that do not fit move into a "…" menu) and a fixed,
+        right-aligned group of actions."""
+        box = QtWidgets.QWidget()
         self.header = box
+        h = QtWidgets.QHBoxLayout(box)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(6)
         title = _label("DAQ Bench")
         title.setStyleSheet("font-size:18px; font-weight:700; margin-right:8px;")
         h.addWidget(title)
@@ -1033,31 +1159,46 @@ class BenchWindow(QtWidgets.QMainWindow):
         self.p_net = self._pill("network -")
         self.p_vdda = self._pill("VDDA -")
         self.p_temp = self._pill("MCP -")
-        for p in (self.p_link, self.p_uptime, self.p_frames, self.p_net, self.p_vdda, self.p_temp):
-            h.addWidget(p)
+        self.p_cpu = self._pill("DAQ CPU -")
+        self.p_cpu.setToolTip("The DAQ's own thread CPU load over the last second (firmware 2.2+)")
+        self.pills = PillBar([self.p_link, self.p_net, self.p_cpu, self.p_uptime, self.p_vdda,
+                              self.p_temp, self.p_frames])
+        h.addWidget(self.pills, 1)
+        actions = QtWidgets.QWidget()
+        self.actions = actions
+        a = QtWidgets.QHBoxLayout(actions)
+        a.setContentsMargins(0, 0, 0, 0)
+        a.setSpacing(6)
         self.port_box = QtWidgets.QComboBox()
         self.port_box.setSizeAdjustPolicy(
             QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.port_box.setMinimumContentsLength(22)
+        self.port_box.setMinimumContentsLength(8)
         self.port_box.setToolTip("ST-Link virtual COM ports (ST-Links first)")
         self.rescan_btn = QtWidgets.QPushButton("Rescan")
         self.rescan_btn.setToolTip("List the serial ports again")
         self.rescan_btn.clicked.connect(lambda: self.rescan(auto=False))
-        self.connect_btn = QtWidgets.QPushButton("Connect")
+        self.connect_btn = QtWidgets.QPushButton("Disconnect")
+        self.connect_btn.setFixedWidth(self.connect_btn.sizeHint().width())
+        self.connect_btn.setText("Connect")
         self.connect_btn.clicked.connect(self._connect_clicked)
-        for wdg in (self.port_box, self.rescan_btn, self.connect_btn):
-            h.addWidget(wdg)
-        self.simnet = QtWidgets.QCheckBox("simulate CAN traffic")
+        self.simnet = QtWidgets.QCheckBox("sim CAN")
+        self.simnet.setToolTip("Simulator only: pretend CAN traffic is present (the station owns the DAC)")
         self.simnet.setVisible(self.simulate)
         self.simnet.toggled.connect(lambda on: self.request_sim.emit(on))
-        h.addWidget(self.simnet)
-        self.rec_btn = QtWidgets.QPushButton("Record CSV")
+        self.rec_btn = QtWidgets.QPushButton("■ Stop 00:00:00")
+        # Fixed width: idle and recording (with its elapsed time) look the same size.
+        self.rec_btn.setFixedWidth(self.rec_btn.sizeHint().width() + 8)
+        self.rec_btn.setText("Record CSV")
         self.rec_btn.setToolTip("Record every sample from now on to a new CSV file in the record directory")
         self.rec_btn.clicked.connect(self._toggle_record)
-        h.addWidget(self.rec_btn)
+        self.rec_started: float | None = None
+        for wdg in (self.port_box, self.rescan_btn, self.connect_btn, self.simnet, self.rec_btn):
+            a.addWidget(wdg)
+        actions.setSizePolicy(QtWidgets.QSizePolicy.Policy.Fixed, QtWidgets.QSizePolicy.Policy.Preferred)
+        h.addWidget(actions, 0)
+        # Kept for callers; the recording file and row count are in the button's tooltip.
         self.rec_info = _label("", muted=True)
-        self.rec_info.setMaximumWidth(280)
-        h.addWidget(self.rec_info)
+        self.rec_info.setVisible(False)
         return box
 
     def _build_charts(self) -> QtWidgets.QWidget:
@@ -1105,6 +1246,8 @@ class BenchWindow(QtWidgets.QMainWindow):
         for b in (self.pause_btn, clear, export, chans):
             bar.addWidget(b)
         self.perf = _label("", muted=True)
+        self.perf.setToolTip("This computer's bench-tool process: stream rate, buffered samples, redraws "
+                             "and its CPU use (the DAQ's own load is the DAQ CPU pill)")
         bar.addWidget(self.perf)
         v.addWidget(self.toolbar)
 
@@ -1187,6 +1330,27 @@ class BenchWindow(QtWidgets.QMainWindow):
             box.off_requested.connect(self.request_off)
             self.dac_boxes.append(box)
             v.addWidget(box)
+        kg = QtWidgets.QGroupBox("KG50 input")
+        kl = QtWidgets.QVBoxLayout(kg)
+        row = QtWidgets.QHBoxLayout()
+        self.kg50_box = QtWidgets.QComboBox()
+        self.kg50_box.addItem("P8 (CH1, AMP2)", 0)
+        self.kg50_box.addItem("P6 differential (CH9, PGA ×16)", 1)
+        self.kg50_btn = QtWidgets.QPushButton("Apply")
+        self.kg50_btn.clicked.connect(lambda: self.request_kg50.emit(int(self.kg50_box.currentData())))
+        row.addWidget(self.kg50_box, 1)
+        row.addWidget(self.kg50_btn)
+        kl.addLayout(row)
+        self.kg50_now = _label("Now: -", muted=True)
+        self.kg50_now.setWordWrap(True)
+        kl.addWidget(self.kg50_now)
+        self.kg50_msg = _label("", name="msg")
+        self.kg50_msg.setWordWrap(True)
+        kl.addWidget(self.kg50_msg)
+        kg.setToolTip("Which physical input is the 50 kg load cell. Bench switching follows the DAC's "
+                      "rule (network down only); the station's selection wins once it is connected. "
+                      "Saved to flash like the station's.")
+        v.addWidget(kg)
         v.addStretch(1)
         scroll.setWidget(w)
         self.dac_panel = scroll
@@ -1401,6 +1565,24 @@ class BenchWindow(QtWidgets.QMainWindow):
             except OSError as e:
                 QtWidgets.QMessageBox.warning(self, "Export failed", str(e))
 
+    def _show_recording(self, rec: dict | None) -> None:
+        """Recording state in place: text, colour and elapsed time change; the
+        button's (fixed) width does not."""
+        if rec:
+            if self.rec_started is None:
+                self.rec_started = time.monotonic()
+            el = int(time.monotonic() - self.rec_started)
+            self.rec_btn.setText(f"■ Stop {el // 3600:02d}:{el // 60 % 60:02d}:{el % 60:02d}")
+            self.rec_btn.setToolTip(f"Recording to {rec['path']} ({rec['rows']} rows). Click to stop.")
+            self.rec_info.setText(f"{rec['path']} ({rec['rows']} rows)")
+            _restyle(self.rec_btn, tone="bad")
+        else:
+            self.rec_started = None
+            self.rec_btn.setText("Record CSV")
+            self.rec_btn.setToolTip("Record every sample from now on to a new CSV file in the record directory")
+            self.rec_info.setText("")
+            _restyle(self.rec_btn, tone="")
+
     def _toggle_record(self) -> None:
         self.request_record.emit("stop" if self.state and self.state.get("recording") else "start")
 
@@ -1410,6 +1592,10 @@ class BenchWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.warning(self, "Recording", body.get("error", "recording failed"))
 
     @QtCore.Slot(int, bool, str)
+    def on_kg50_reply(self, ok: bool, text: str) -> None:
+        self.kg50_msg.setText(text)
+        _restyle(self.kg50_msg, tone="ok" if ok else "bad")
+
     def on_dac_reply(self, channel: int, ok: bool, text: str) -> None:
         self.dac_boxes[channel].show_message(ok, text)
 
@@ -1493,10 +1679,28 @@ class BenchWindow(QtWidgets.QMainWindow):
                 if not d["active"] and c in self.waves and st["uptime_ms"] > self.waves[c][2] + 100:
                     self.waves.pop(c, None)
             self._render_board_status(st)
+            board = st.get("board")
+            if board:
+                cpu = board.get("cpu_load_pct")
+                self.p_cpu.setText("DAQ CPU -" if cpu is None else f"DAQ CPU {cpu:.0f} %")
+                self.p_cpu.setToolTip(
+                    f"The DAQ's own thread CPU load over the last {board['cpu_window_ms'] / 1000:.1f} s. "
+                    f"Acquisition cycle {board['acq_cycle_ms']} ms (worst {board['acq_cycle_max_ms']} ms, "
+                    f"period 2 ms), {board['acq_overruns']} overruns.")
+                _restyle(self.p_cpu, tone="warn" if cpu is not None and cpu >= 80 else "")
+                self.kg50_now.setText(f"Now: {board['kg50_input_name']} ({board['kg50_source_name']})")
+            else:
+                self.p_cpu.setText("DAQ CPU n/a")
+                self.p_cpu.setToolTip("This firmware does not report its CPU load (protocol before 2.2)")
+                self.kg50_now.setText("Now: not reported by this firmware")
         if info and not info["dac_control"]:
             gate_ok, gate_text = False, ("This firmware build cannot drive the DAC from the bench "
                                          "(dac_control = 0).")
         gate_ok = bool(gate_ok and info and info["dac_control"])
+        kg50_ok = bool(st and st.get("board") and not st["network_up"] and st["bench_gate"] in (0, 0xF0))
+        self.kg50_btn.setEnabled(kg50_ok)
+        self.kg50_btn.setToolTip("" if kg50_ok else ("Needs firmware 2.2+" if not (st and st.get("board"))
+                                                    else gate_text))
         self.gate.setText(gate_text)
         _restyle(self.gate, tone="ok" if gate_ok else "bad")
         if sm:
@@ -1514,8 +1718,7 @@ class BenchWindow(QtWidgets.QMainWindow):
         self.simnet.setChecked(bool(s.get("sim_network_up")))
         self.simnet.blockSignals(False)
         rec = s.get("recording")
-        self.rec_btn.setText("Stop recording" if rec else "Record CSV")
-        self.rec_info.setText(f"{rec['path']} ({rec['rows']} rows)" if rec else "")
+        self._show_recording(rec)
         units = {x["key"]: x["unit"] for x in s.get("series", [])}
         for k, card in self.cards.items():
             if k in units:
@@ -1597,7 +1800,7 @@ class BenchWindow(QtWidgets.QMainWindow):
             self.cpu = 100.0 * (cpu - c0) / (now - t0)
             self._fps_mark = (now, self.frames, cpu)
             self.perf.setText(f"{self.rate_guess} Hz stream · {len(self.buffer)} samples · "
-                              f"{self.fps:.0f} fps · CPU {self.cpu:.0f} %"
+                              f"{self.fps:.0f} fps · Tool CPU {self.cpu:.0f} %"
                               + (" · PAUSED" if self.paused_end is not None else ""))
         if not self.dirty:
             return
@@ -1625,7 +1828,15 @@ class BenchWindow(QtWidgets.QMainWindow):
             if card.visibleRegion().isEmpty():
                 continue  # Off screen: drawn when scrolled into view.
             buckets = max(50, card.plot.width() - 60)
-            x, y, raw = self._series_xy(k, sl, t_end, buckets)
+            x, y, raw = self._series_xy(card.plot_key, sl, t_end, buckets)
+            if card.volts_key:
+                # The other quantity of the same channel, latest value.
+                other = card.key if card.chart_volts else card.volts_key
+                col = self.buffer.column(other)[sl]
+                ov = float(col[-1]) if len(col) else math.nan
+                unit = card.series.get("unit", "") if card.chart_volts else "V"
+                card.sub.setText(("calibrated " if card.chart_volts else "raw ") +
+                                 (f"{ov:.{3 if card.chart_volts else 6}f} {unit}" if math.isfinite(ov) else "-"))
             card.curve.setData(x, y, connect="finite")
             st = window_stats(raw)
             lo, hi = (st[0], st[1]) if st else (math.nan, math.nan)
@@ -1746,7 +1957,8 @@ class BenchSession:
                        (k.dac_reply, w.on_dac_reply), (k.record_reply, w.on_record_reply),
                        (k.wave_started, w.on_wave_started), (w.request_wave, k.set_wave),
                        (w.request_set, k.set_dac), (w.request_off, k.dac_off),
-                       (w.request_record, k.record), (w.request_sim, k.sim_network)]
+                       (w.request_record, k.record), (w.request_sim, k.sim_network),
+                       (w.request_kg50, k.set_kg50), (k.kg50_reply, w.on_kg50_reply)]
         for sig, slot in self._links:
             sig.connect(slot)
         self.thread.started.connect(k.run)

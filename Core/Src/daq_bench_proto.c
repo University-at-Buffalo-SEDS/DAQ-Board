@@ -196,6 +196,15 @@ void daq_bench_encode_status(const daq_bench_status_t *s, uint8_t *out)
                             a->mcp_status_faults, a->mcp_recoveries, a->mcp_recovery_failures, a->mcp_dma_timeouts};
   _Static_assert(12U + 4U * (sizeof(words) / sizeof(words[0])) == DAQ_BENCH_STATUS_ACQ_BYTES, "STATUS acq block");
   for (unsigned i = 0U; i < sizeof(words) / sizeof(words[0]); ++i) wr32(x + 12U + 4U * i, words[i]);
+  uint8_t *y = out + DAQ_BENCH_STATUS_BASE_BYTES + DAQ_BENCH_STATUS_ACQ_BYTES + 2U * DAQ_BENCH_STATUS_WAVE_BYTES;
+  y[0] = DAQ_BENCH_MINOR;
+  y[1] = s->kg50_input;
+  y[2] = s->kg50_source;
+  wr16(y + 4, s->cpu_load_permille);
+  wr16(y + 6, s->cpu_window_ms);
+  wr16(y + 8, s->acq_cycle_ms);
+  wr16(y + 10, s->acq_cycle_max_ms);
+  wr32(y + 12, s->acq_overruns);
   for (unsigned c = 0U; c < 2U; ++c) {
     const daq_bench_wave_t *w = &s->wave[c];
     uint8_t *q = out + DAQ_BENCH_STATUS_BASE_BYTES + DAQ_BENCH_STATUS_ACQ_BYTES + DAQ_BENCH_STATUS_WAVE_BYTES * c;
@@ -216,12 +225,15 @@ void daq_bench_encode_status(const daq_bench_status_t *s, uint8_t *out)
   }
 }
 
-uint8_t daq_bench_mcp_reason(uint8_t ready, uint8_t tried, uint8_t recovery_needed, uint8_t flags,
-                             uint16_t age_ms)
+uint8_t daq_bench_mcp_reason(uint8_t channel, uint8_t kg50_input, uint8_t ready, uint8_t tried,
+                             uint8_t recovery_needed, uint8_t flags, uint16_t age_ms)
 {
   if ((ready & DAQ_BENCH_PART_MCP) == 0U)
     return (tried & DAQ_BENCH_PART_MCP) ? DAQ_BENCH_REASON_MCP_FAULT : DAQ_BENCH_REASON_NOT_STARTED;
   if (recovery_needed) return DAQ_BENCH_REASON_MCP_RECOVERING;
+  /* The P6 differential (PGA x16) is converted only as the selected KG50
+   * input; its legs CH2/CH3 are always scanned single-ended. */
+  if (channel == 9U && kg50_input == 0U) return DAQ_BENCH_REASON_NOT_SELECTED;
   if ((flags & DAQ_BENCH_MCP_VALID) == 0U) return DAQ_BENCH_REASON_NO_SAMPLE;
   if (age_ms == 0xFFFFU) return DAQ_BENCH_REASON_STALE;
   return DAQ_BENCH_REASON_NONE;
@@ -258,6 +270,7 @@ void daq_bench_encode_sample(const daq_bench_sample_t *s, uint8_t *out)
   p[0] = DAQ_BENCH_MINOR;
   p[1] = s->acq_ready;
   p[2] = s->dac_active;
+  p[3] = s->kg50_input;
   wrf(p + 4, s->dac_setpoint_v[0]);
   wrf(p + 8, s->dac_setpoint_v[1]);
 }
@@ -490,6 +503,14 @@ static size_t handle(daq_bench_server_t *srv, uint8_t version, uint8_t type, uin
       srv->dac_request = r;
       srv->dac_started_ms = now_ms;
       return 0U;
+    }
+    case DAQ_BENCH_SET_KG50: {
+      if (!payload || len != DAQ_BENCH_SET_KG50_BYTES) return error_frame(DAQ_BENCH_ERR_BAD_LENGTH, type, seq, out, cap);
+      if (payload[0] > 1U) return error_frame(DAQ_BENCH_ERR_BAD_VALUE, type, seq, out, cap);
+      uint8_t result = DAQ_BENCH_DAC_UNAVAILABLE, durable = 0U;
+      if (srv->ops.set_kg50) result = srv->ops.set_kg50(srv->ops.user, payload[0], &durable);
+      const uint8_t reply[DAQ_BENCH_KG50_RESULT_BYTES] = {result, payload[0], durable, 0U};
+      return daq_bench_frame(DAQ_BENCH_KG50_RESULT, seq, reply, sizeof(reply), out, cap);
     }
     default:
       return error_frame(DAQ_BENCH_ERR_UNKNOWN_TYPE, type, seq, out, cap);

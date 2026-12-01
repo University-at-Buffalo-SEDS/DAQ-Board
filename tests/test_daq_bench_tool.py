@@ -216,6 +216,50 @@ class Minor1Tests(unittest.TestCase):
         with self.assertRaises(P.LimitError):
             client.hold_wave(0, "sine", {"offset_v": 1.9, "amplitude_v": 0.5, "frequency_hz": 1.0})
 
+    def test_kg50_selection_codec_and_reasons(self):
+        self.assertEqual(P.parse_set_kg50(P.build_set_kg50(1)), 1)
+        with self.assertRaises(P.ProtocolError):
+            P.build_set_kg50(2)
+        r = P.parse_kg50_result(P.encode_kg50_result(P.Kg50Result(8, 1, False)))
+        self.assertEqual((r.ok, r.result_name, r.requested), (False, P.RESULT_NAMES[8], 1))
+        self.assertTrue(P.parse_kg50_result(bytes((0, 0, 1, 0))).durable)
+        e = P.McpEntry(9, 0, 1, None, 0, None, None, None, P.REASON_NOT_SELECTED)
+        self.assertTrue(e.reason_name.startswith("not selected: the KG50 input is P8 (CH1)"))
+        s = sample_fixture()
+        s.minor, s.kg50_input = 2, 0
+        self.assertEqual(P.parse_sample(P.encode_sample(s)).kg50_input, 0)
+        s.minor = 1  # a 2.1 board: byte 304 is reserved
+        self.assertIsNone(P.parse_sample(P.encode_sample(s)).kg50_input)
+
+    def test_cli_kg50_and_raw_volts_output(self):
+        out = io.StringIO()
+        st = P.Status(99, False, False, 0xFF, 0, 3.3, 63, 1240, 0, 10, 2, [
+            P.DacStatus(False, 0, 0, 0, 0, None, None, None, 0)] * 2, acq_fixture(ready=3, mcp_init_status=0,
+                                                                         mcp_sample_age_ms=1),
+            wave_fixture(), P.BoardLoad(0, 0x1, 23.4, 1000, 1, 2, 0))
+        daq_bench.print_status(st, out)
+        self.assertIn("KG50 input: P8 (CH1, AMP2) (restored from flash); DAQ CPU 23.4 % over 1.0 s; "
+                      "acquisition cycle 1 ms (worst 2 ms, period 2 ms), 0 overruns", out.getvalue())
+        s = sample_fixture()
+        s.mcp[0] = P.McpEntry(0, P.MCP_VALID, 1, 5, 123456, 0.0123, 0.0122, 12.5)
+        s.mcp[6] = P.McpEntry(6, P.MCP_VALID, 2, 5, 222, 0.41, 4.51, 350.0)
+        out = io.StringIO()
+        daq_bench.print_sample(s, out)
+        self.assertIn("CH0: 12.500 kg  raw 0.012200 V (ADC pin)  pin 0.012300 V  code 123456", out.getvalue())
+        self.assertIn("CH6: 350.000 psi  raw 4.510000 V (connector)", out.getvalue())
+        import bench_app
+        row = bench_app.flatten(s)
+        self.assertEqual((row["mcp0_v"], row["mcp0_code"], row["mcp6_v"]), (0.0122, 123456, 4.51))
+        self.assertIn("mcp0_code", bench_app.CSV_COLUMNS)
+        keys = [k["key"] for k in bench_app.series_keys()]
+        self.assertEqual(keys.index("mcp0_v"), keys.index("mcp0_cal") + 1)
+        self.assertTrue(next(k for k in bench_app.series_keys() if k["key"] == "mcp9_v")["show"])
+        # A 2.1 board cannot switch the input: said plainly, nothing sent.
+        client, _board, _clock = sim()
+        client.hello()
+        with self.assertRaises(BenchError):
+            client.set_kg50("p6")
+
     def test_client_refuses_set_wave_on_2_0_firmware(self):
         client, _board, _clock = sim()
         client.hello()
@@ -249,8 +293,15 @@ class CodecTests(unittest.TestCase):
         self.assertEqual(P.parse_status(raw), st)
         st.acq, st.wave = acq_fixture(), wave_fixture()
         raw = P.encode_status(st)
-        self.assertEqual(len(raw), P.STATUS_BYTES)
+        self.assertEqual(len(raw), P.STATUS_MINOR1_BYTES)  # a 2.1 board
         self.assertEqual(P.parse_status(raw), st)
+        st.board = P.BoardLoad(1, 0x6, 12.5, 1002, 1, 3, 7)
+        raw = P.encode_status(st)
+        self.assertEqual(len(raw), P.STATUS_BYTES)
+        back = P.parse_status(raw)
+        self.assertEqual(back, st)
+        self.assertEqual((back.board.kg50_input_name, back.board.kg50_source_name),
+                         ("P6 differential (CH9, PGA x16)", "set by the station, set by the bench"))
         s = sample_fixture()
         raw = P.encode_sample(s)
         self.assertEqual(len(raw), P.SAMPLE_BASE_BYTES)  # minor 0, as a 2.0 board sends it
@@ -285,7 +336,7 @@ class CodecTests(unittest.TestCase):
         # Extended replies: the 2.0 length, or the minor-1 length and longer
         # (a later minor appends); anything between is refused.
         for parse, base, full in ((P.parse_info, P.INFO_BASE_BYTES, P.INFO_BYTES),
-                                  (P.parse_status, P.STATUS_BASE_BYTES, P.STATUS_BYTES),
+                                  (P.parse_status, P.STATUS_BASE_BYTES, P.STATUS_MINOR1_BYTES),
                                   (P.parse_sample, P.SAMPLE_BASE_BYTES, P.SAMPLE_BYTES)):
             for bad in (base - 1, base + 1, full - 1):
                 with self.assertRaises(P.ProtocolError, msg=parse.__name__):

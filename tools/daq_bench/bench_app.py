@@ -38,6 +38,9 @@ GATE_HELP = {
 }
 STATUS_PERIOD_S = 0.5
 MCP_UNIT_DEFAULT = {0: "kg", 1: "kg", 6: "psi", 9: "kg"}
+# kg/psi channels also chart the raw volts behind the calibrated value
+# (McpEntry.value): load cells at the ADC pin, the chamber PT at its connector.
+MCP_VOLTS_WHERE = {0: "ADC pin", 1: "ADC pin", 6: "connector", 9: "ADC pin"}
 ROW_HEAD = ["n", "host_time", "uptime_ms", "counter"]
 
 
@@ -48,8 +51,13 @@ def series_keys(mcp_units: dict[int, str] | None = None) -> list[dict]:
     units = {**MCP_UNIT_DEFAULT, **(mcp_units or {})}
     out = []
     for ch, label in MCP_LABELS.items():
-        out.append({"key": f"mcp{ch}_cal", "label": f"CH{ch} {label}", "group": "MCP3564R",
-                    "unit": units.get(ch, "V"), "show": True})
+        cal = {"key": f"mcp{ch}_cal", "label": f"CH{ch} {label}", "group": "MCP3564R",
+               "unit": units.get(ch, "V"), "show": True}
+        out.append(cal)
+        if ch in MCP_VOLTS_WHERE:
+            cal["volts"] = f"mcp{ch}_v"
+            out.append({"key": f"mcp{ch}_v", "label": f"CH{ch} raw volts ({MCP_VOLTS_WHERE[ch]})",
+                        "group": "MCP3564R", "unit": "V", "show": True, "of": f"mcp{ch}_cal"})
     for ch, label in MCP_LABELS.items():
         out.append({"key": f"mcp{ch}_pin", "label": f"CH{ch} pin", "group": "MCP3564R pin",
                     "unit": "V", "show": False})
@@ -84,6 +92,8 @@ def flatten(s: P.Sample, gain: float | None = None, setpoints: list | None = Non
     for m in s.mcp:
         row[f"mcp{m.channel}_cal"] = m.calibrated if m.valid else None
         row[f"mcp{m.channel}_pin"] = m.pin_v if m.valid else None
+        row[f"mcp{m.channel}_v"] = m.value if m.valid else None
+        row[f"mcp{m.channel}_code"] = m.code if m.valid else None
     for name, v in zip(P.ANALOG_NAMES, s.analog):
         row[name] = v
     for c in range(P.DAC_CHANNELS):
@@ -107,7 +117,8 @@ def clean(obj):
     return obj
 
 
-CSV_COLUMNS = ["host_time", "uptime_ms", "counter"] + SERIES_KEYS
+# ADC codes go to the CSV only (not charted).
+CSV_COLUMNS = ["host_time", "uptime_ms", "counter"] + SERIES_KEYS + [f"mcp{ch}_code" for ch in MCP_LABELS]
 
 
 def csv_row(row: dict) -> dict:
@@ -383,6 +394,18 @@ class BenchApp:
                 self.recorder = None
                 return 200, {"path": path, "rows": rows}
         return 400, {"error": "action must be start or stop"}
+
+    def set_kg50(self, input_) -> tuple[int, dict]:
+        """Select the KG50 input from the bench (0 P8/CH1, 1 P6/CH9)."""
+        if input_ not in (0, 1) or isinstance(input_, bool):
+            return 400, {"error": "input must be 0 (P8/CH1) or 1 (P6/CH9)"}
+        try:
+            r = self.client.set_kg50(input_)
+        except (BenchError, OSError) as e:
+            return 502, {"error": str(e)}
+        text = (f"KG50 input {P.kg50_input_name(input_)}: {r.result_name}"
+                + ((" (saved)" if r.durable else " (not saved)") if r.ok else ""))
+        return 200, {"result": r.to_dict(), "ok": r.ok, "message": text}
 
     def sim_network(self, up) -> tuple[int, dict]:
         if self.sim_board is None:

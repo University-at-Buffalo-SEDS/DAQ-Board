@@ -17,6 +17,7 @@ from test_refused_reliable_ack import definition
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = [
     ('refuse_calibration', 'Core/Src/daq_calibration.c'),
+    ('select_kg50_input', 'Core/Src/daq_calibration.c'),
     ('apply_kg50_input', 'Core/Src/daq_calibration.c'),
 ]
 

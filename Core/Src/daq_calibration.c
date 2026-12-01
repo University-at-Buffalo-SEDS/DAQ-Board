@@ -47,6 +47,7 @@ static bool g_filter_network_value_seen;
 static bool g_input_network_value_seen;
 static bool g_kg50_input_restored;
 static uint8_t g_kg50_input_applied;
+static bool g_kg50_input_bench;
 /* Nonzero while the applied calibration is not durable. The 500 ms poll
  * counts it 1, 2: the retry runs on every second tick (once per second). */
 static uint8_t g_calibration_persist_pending;
@@ -290,20 +291,21 @@ static SedsResult apply_mcp_reference(const SedsPacketView *packet, void *user)
   return SEDS_OK;
 }
 
-static SedsResult apply_kg50_input(const SedsPacketView *packet, void *user)
+/* Applies and persists a KG50 input selection: the station's managed
+ * variable and the ST-Link bench share it. Returns whether flash now holds
+ * `input`. A failed write must not hold back the selection: only the next
+ * reboot without GroundStation would see the older value. */
+static bool select_kg50_input(uint8_t input)
 {
-  if (packet == NULL || packet->payload == NULL || packet->payload_len != 1U || ((const uint8_t *)packet->payload)[0] > 1U)
-    return refuse_calibration(packet, user);
-  const uint8_t input = ((const uint8_t *)packet->payload)[0];
-  /* A failed write must not hold back the selection: only the next reboot
-   * without GroundStation would see the older value. */
-  if (input != g_kg50_input_stored)
+  bool durable = input == g_kg50_input_stored;
+  if (!durable)
   {
     if (g_persist_ready &&
         persistent_store_set(DAQ_KG50_INPUT_PERSIST_KEY, &input, sizeof(input)) == LAUNCHCORE_PERSIST_OK)
     {
       g_kg50_input_stored = input;
       g_daq_kg50_input_persist_writes++;
+      durable = true;
     }
     else
     {
@@ -312,6 +314,15 @@ static SedsResult apply_kg50_input(const SedsPacketView *packet, void *user)
   }
   mcp3564r_request_kg50_input(input);
   g_kg50_input_applied = input;
+  return durable;
+}
+
+static SedsResult apply_kg50_input(const SedsPacketView *packet, void *user)
+{
+  if (packet == NULL || packet->payload == NULL || packet->payload_len != 1U || ((const uint8_t *)packet->payload)[0] > 1U)
+    return refuse_calibration(packet, user);
+  const uint8_t input = ((const uint8_t *)packet->payload)[0];
+  (void)select_kg50_input(input);
   g_input_network_value_seen = true;
   /* The station owns this selection and re-sends it while this board reports
    * another input. Its revision stamps are per calibration file (one per
@@ -322,6 +333,30 @@ static SedsResult apply_kg50_input(const SedsPacketView *packet, void *user)
   if (user != NULL)
     (void)seds_router_invalidate_network_variable_cache((SedsRouter *)user, packet->ty, NULL);
   return SEDS_OK;
+}
+
+/* The bench's selection (daq_calibration.h). The bench gate (network down)
+ * keeps it off the router thread's turn: a station selection arrives only
+ * with the network up. */
+#ifndef DAQ_KG50_SOURCE_RESTORED
+#define DAQ_KG50_SOURCE_RESTORED 0x1U
+#define DAQ_KG50_SOURCE_STATION 0x2U
+#define DAQ_KG50_SOURCE_BENCH 0x4U
+#endif
+uint8_t daq_calibration_select_kg50_input_bench(uint8_t input, uint8_t *durable)
+{
+  if (input > 1U) return 0U;
+  const bool stored = select_kg50_input(input);
+  g_kg50_input_bench = true;
+  if (durable != NULL) *durable = stored ? 1U : 0U;
+  return 1U;
+}
+
+uint8_t daq_calibration_kg50_source(void)
+{
+  return (uint8_t)((g_kg50_input_restored ? DAQ_KG50_SOURCE_RESTORED : 0U) |
+                   (g_input_network_value_seen ? DAQ_KG50_SOURCE_STATION : 0U) |
+                   (g_kg50_input_bench ? DAQ_KG50_SOURCE_BENCH : 0U));
 }
 
 /* BOARD_HEALTH word 15 bits (daq_calibration.h). Here, not in the header:
@@ -482,3 +517,4 @@ float daq_calibration_temperature_raw(const daq_calibration_t *calibration,
   if (!isfinite(temperature_c) || temperature_c < -40.0f || temperature_c > 125.0f) return NAN;
   return raw - t[1] * (temperature_c - t[0]);
 }
+
