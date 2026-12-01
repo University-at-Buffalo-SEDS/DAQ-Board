@@ -20,15 +20,20 @@ names are crossed relative to the MCU channels: `DAC2_OUT` carries PA4.
 
 - The LQFP64 STM32U585RIT6 has no VREF+ pin, so VREF+ is VDDA (+3V3A). Each
   step is 0.81 mV.
-- **Output limit: 0.10 to 2.00 V at the DAC pin** (`DAQ_DAC_MIN_V`/
-  `DAQ_DAC_MAX_V`, codes 125-2481), to protect the analog inputs the output
-  can be looped into (the MCP3564R inputs and their reference, currently about
-  2.2 V). Requests outside it are refused (result 7), never clamped; a
-  write-level guard using the measured VDDA backs this up. The output buffer
-  is on, and the datasheet specifies its accuracy from 0.2 V, so settings
-  between 0.10 and 0.20 V may read a few millivolts off. After the x2 rework
-  P10 carries 0.20-4.00 V; if the limit is meant at P10 rather than at the
-  pin, halve the two constants in `Core/Inc/daq_dac_wave.h`.
+- **Output limit: 0.10 to 2.00 V at the P10 connector**
+  (`DAQ_DAC_CONNECTOR_MIN_V`/`DAQ_DAC_CONNECTOR_MAX_V`), to protect the
+  analog inputs the output can be looped into (the MCP3564R inputs and their
+  reference, currently about 2.2 V). Requests are in connector volts and are
+  refused outside it (result 7), never clamped; a write-level guard using the
+  measured VDDA backs this up.
+- **Output gain** `DAQ_DAC_OUTPUT_GAIN` (connector V = gain x pin V), a CMake
+  option, **default 2** for the x2 rework. The pin window and codes derive
+  from it: 0.05-1.00 V at the pin, codes 63-1240 at gain 2. **Building
+  gain 1 on a reworked board would let P10 reach 4.00 V**; see the README's
+  "DAC output limit". Before the rework U19 latches to a rail regardless.
+- The output buffer is on, and the datasheet specifies its accuracy from
+  0.2 V at the pin, so at gain 2 settings of 0.10-0.40 V at the connector
+  (0.05-0.20 V at the pin) may read a few millivolts off.
 - Each pin has a 1 kOhm series resistor into the op-amp, a 1 MOhm pulldown,
   and a 10k/10k divider from the op-amp output.
 - **As drawn, the buffer does not work.** The DAC drives the inverting input
@@ -52,7 +57,7 @@ behaviour.
 
 | Input | Path | Reported value | Usable V_in |
 |---|---|---|---|
-| ADC4 internal `DAC1CH1/2_ADC4` | none (no cable) | `readback_v` in `DAQ_DAC_STATUS` | 0.10-2.00 V at the pin |
+| ADC4 internal `DAC1CH1/2_ADC4` | none (no cable) | `readback_v` in `DAQ_DAC_STATUS` (pin volts) | 0.05-1.00 V at the pin (gain 2) |
 | SAR_IN1-8 (P9, P3, P2, P1 pins 3/4) | unity buffer to STM32 ADC4/ADC1 | V_in | 0-3.3 V |
 | MCP CH2-CH5 (P6, P5 pins 3/4) | 47R + 47R, 10 nF, diode clamps | V_in | 0-2.4 V |
 | HVAIN1/2 (P4 pins 3/4) | 10k:1k divider, unity buffer, MCP CH6/7; firmware x11 | V_in | 0-26.4 V (DAC reaches 6.2 V) |
@@ -91,7 +96,7 @@ this. The SD card keeps the full-rate raw ADC data for offline comparison.
     - per-channel play tables: 2 KiB;
     - uploaded normalized shape: 1 KiB;
     - state: about 0.4 KiB.
-- A request whose levels leave 0.10-2.00 V is refused with result 7
+- A request whose levels leave 0.10-2.00 V at the connector is refused with result 7
   (`OUT_OF_RANGE`) and the output stays as it was. Timing parameters are
   still clamped, and the applied values and clamp flags appear in status. The timer quantises frequency and dwell, and status
   reports the actual values.
@@ -119,7 +124,7 @@ this. The SD card keeps the full-rate raw ADC data for offline comparison.
   conversion of the DAC output. The ADC4 conversion runs in the existing 100 ms
   internal-ADC pass, and only while a channel is active.
 - SD: each change writes `dac_chN_active`, `_waveform`, `_amplitude_v`,
-  `_offset_v`, `_frequency_hz` (actual), `_steps`, `_dwell_ms`, `_sequence`,
+  `_offset_v` (both DAC-pin volts; connector = gain x), `_frequency_hz` (actual), `_steps`, `_dwell_ms`, `_sequence`,
   `_result`, `_off_reason`, `_update_hz`, `_samples` and `_duty` rows. While active, `dac_chN_output_v` and
   `dac_chN_readback_v` are written at 10 Hz. The existing `analog_out_N_v`
   snapshot rows now report the DAC output, or NaN when off.

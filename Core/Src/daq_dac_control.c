@@ -81,15 +81,28 @@ static float clampf_flag(float v, float lo, float hi, uint8_t bit, uint8_t *flag
 daq_dac_result_t daq_dac_check_range(const daq_dac_command_t *cmd)
 {
   if (!cmd || !isfinite(cmd->offset_v) || !isfinite(cmd->amplitude_v)) return DAQ_DAC_RESULT_BAD_REQUEST;
-  const double lo = DAQ_DAC_MIN_V - DAQ_DAC_LIMIT_TOLERANCE_V;
-  const double hi = DAQ_DAC_MAX_V + DAQ_DAC_LIMIT_TOLERANCE_V;
-  const double o = (double)cmd->offset_v;
+  /* Checked in connector volts: the command carries pin volts, so scale by
+   * the output gain (an exact power of two at the default gain 2). */
+  const double gain = (double)DAQ_DAC_OUTPUT_GAIN;
+  const double lo = DAQ_DAC_CONNECTOR_MIN_V - DAQ_DAC_LIMIT_TOLERANCE_V;
+  const double hi = DAQ_DAC_CONNECTOR_MAX_V + DAQ_DAC_LIMIT_TOLERANCE_V;
+  const double o = (double)cmd->offset_v * gain;
   if (!(o >= lo && o <= hi)) return DAQ_DAC_RESULT_OUT_OF_RANGE;
   if (cmd->waveform == DAQ_DAC_WAVE_DC) return DAQ_DAC_RESULT_OK;
   /* Every built-in and uploaded shape stays within offset -/+ amplitude. */
-  const double a = (double)cmd->amplitude_v;
+  const double a = (double)cmd->amplitude_v * gain;
   if (!(a >= 0.0) || !(o - a >= lo) || !(o + a <= hi)) return DAQ_DAC_RESULT_OUT_OF_RANGE;
   return DAQ_DAC_RESULT_OK;
+}
+
+float daq_dac_connector_to_pin(float connector_v)
+{
+  return connector_v / (float)DAQ_DAC_OUTPUT_GAIN;
+}
+
+float daq_dac_pin_to_connector(float pin_v)
+{
+  return pin_v * (float)DAQ_DAC_OUTPUT_GAIN;
 }
 
 int daq_dac_guard_window(float vref_v, uint16_t *lo, uint16_t *hi)

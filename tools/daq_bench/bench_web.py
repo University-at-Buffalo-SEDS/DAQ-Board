@@ -48,8 +48,8 @@ def series_keys() -> list[dict]:
     out += [{"key": "vdda", "label": "VDDA (V)", "group": "Board"},
             {"key": "mcp_temp", "label": "MCP temp (C)", "group": "Board"}]
     for c in range(P.DAC_CHANNELS):
-        out.append({"key": f"dac{c}_out", "label": f"OUT{c + 1} data reg (V)", "group": "DAC"})
-        out.append({"key": f"dac{c}_rb", "label": f"OUT{c + 1} readback (V)", "group": "DAC"})
+        out.append({"key": f"dac{c}_out", "label": f"OUT{c + 1} data reg (pin V)", "group": "DAC"})
+        out.append({"key": f"dac{c}_rb", "label": f"OUT{c + 1} readback (pin V)", "group": "DAC"})
     return out
 
 
@@ -236,7 +236,7 @@ class BenchApp:
         except (BenchError, OSError) as e:
             return 502, {"error": str(e), **self._message(channel, False, str(e))}
         applied = "n/a" if r.applied_v is None else f"{r.applied_v:.4f} V"
-        text = (f"Board accepted {float(volts):.4f} V (code {r.code}, applied {applied}); "
+        text = (f"Board accepted {float(volts):.4f} V at the connector (code {r.code}, applied {applied}); "
                 "holding with lease keepalive" if r.ok else f"Board answered: {r.result_name}")
         return 200, {"result": r.to_dict(), **self._message(channel, r.ok, text)}
 

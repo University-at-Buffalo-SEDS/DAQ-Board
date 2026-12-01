@@ -35,10 +35,11 @@ void daq_dac_emergency_off(uint8_t reason);
  * gate and lease, publishes DAQ_DAC_STATUS and logs SD rows. Rate-limited. */
 void daq_dac_service(uint32_t now_ms);
 
-/* ST-Link bench link (any thread): queues a DC level, or off, for the
+/* ST-Link bench link (any thread): queues a DC level in P10 CONNECTOR volts
+ * (converted to pin volts with DAQ_DAC_OUTPUT_GAIN), or off, for the
  * service. The service applies it only while the network is down, after
  * the station's requests; the outcome appears in daq_dac_bench_info(). */
-void daq_dac_submit_bench(uint8_t channel, uint8_t enable, float volts, uint16_t lease_ms,
+void daq_dac_submit_bench(uint8_t channel, uint8_t enable, float connector_v, uint16_t lease_ms,
                           uint32_t sequence);
 
 typedef struct
@@ -54,7 +55,7 @@ typedef struct
     uint8_t bench_result;     /* daq_dac_result_t of the last bench request */
     uint16_t code;            /* DC data register code; 0 when off or periodic */
     uint32_t bench_sequence;  /* its sequence */
-    float setpoint_v;         /* applied DC/offset; NaN when off */
+    float setpoint_v;         /* applied DC/offset, pin volts; NaN when off */
     float output_v;           /* data register, pin volts (NaN when off) */
     float readback_v;         /* ADC4 conversion of the output (NaN when off) */
   } ch[2];

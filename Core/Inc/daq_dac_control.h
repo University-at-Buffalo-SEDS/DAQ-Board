@@ -53,7 +53,8 @@ typedef enum {
   DAQ_DAC_RESULT_NOT_READY = 5,
   /* Arbitrary: no verified table with the commanded length and CRC. */
   DAQ_DAC_RESULT_TABLE_MISMATCH = 6,
-  /* The requested signal leaves DAQ_DAC_MIN_V..DAQ_DAC_MAX_V; nothing changed. */
+  /* The requested signal leaves the connector window
+   * DAQ_DAC_CONNECTOR_MIN_V..DAQ_DAC_CONNECTOR_MAX_V; nothing changed. */
   DAQ_DAC_RESULT_OUT_OF_RANGE = 7,
   /* ST-Link bench request while the network is up: the network owns the DAC. */
   DAQ_DAC_RESULT_REFUSED_NETWORK = 8
@@ -106,7 +107,8 @@ typedef struct {
   uint32_t sequence;
 } daq_dac_command_t;
 
-/* An applied (clamped) configuration, in DAC-pin volts. Fields a waveform
+/* An applied (clamped) configuration, in DAC-pin volts (connector volts =
+ * DAQ_DAC_OUTPUT_GAIN x these). Fields a waveform
  * does not use are zero. */
 typedef struct {
   uint8_t waveform;
@@ -212,11 +214,16 @@ int daq_dac_command_decode(const uint8_t *payload, size_t len, daq_dac_command_t
 /* Encodes exactly DAQ_DAC_COMMAND_BYTES (host tests and the simulator). */
 void daq_dac_command_encode(const daq_dac_command_t *cmd, uint8_t out[DAQ_DAC_COMMAND_BYTES]);
 
-/* DAQ_DAC_RESULT_OK when every level the request can play lies within
- * DAQ_DAC_MIN_V..DAQ_DAC_MAX_V (DC: the offset; other waves: offset -/+
- * amplitude with amplitude >= 0), else DAQ_DAC_RESULT_OUT_OF_RANGE, or
- * DAQ_DAC_RESULT_BAD_REQUEST for a non-finite value. */
+/* DAQ_DAC_RESULT_OK when every level the request can play, scaled to the
+ * connector (x DAQ_DAC_OUTPUT_GAIN), lies within
+ * DAQ_DAC_CONNECTOR_MIN_V..DAQ_DAC_CONNECTOR_MAX_V (DC: the offset; other
+ * waves: offset -/+ amplitude with amplitude >= 0), else
+ * DAQ_DAC_RESULT_OUT_OF_RANGE, or DAQ_DAC_RESULT_BAD_REQUEST for a
+ * non-finite value. The command itself carries pin volts. */
 daq_dac_result_t daq_dac_check_range(const daq_dac_command_t *cmd);
+/* Connector <-> pin volts through DAQ_DAC_OUTPUT_GAIN (exact at gain 2). */
+float daq_dac_connector_to_pin(float connector_v);
+float daq_dac_pin_to_connector(float pin_v);
 
 /* Clamps a request's timing parameters (and, as a second layer behind
  * daq_dac_check_range, its levels) to the output range; returns the clamp
@@ -224,7 +231,8 @@ daq_dac_result_t daq_dac_check_range(const daq_dac_command_t *cmd);
 uint8_t daq_dac_clamp(const daq_dac_command_t *cmd, daq_dac_config_t *cfg);
 
 /* Write-level guard: the code window that keeps the pin inside
- * DAQ_DAC_MIN_V..DAQ_DAC_MAX_V for the actual reference vref_v (the measured
+ * the derived pin window DAQ_DAC_MIN_V..DAQ_DAC_MAX_V (the connector window
+ * divided by DAQ_DAC_OUTPUT_GAIN) for the actual reference vref_v (the measured
  * VDDA; a non-finite or implausible value uses DAQ_DAC_VREF_V), intersected
  * with DAQ_DAC_CODE_LO..DAQ_DAC_CODE_HI. Returns 0, or -1 if empty. */
 int daq_dac_guard_window(float vref_v, uint16_t *lo, uint16_t *hi);

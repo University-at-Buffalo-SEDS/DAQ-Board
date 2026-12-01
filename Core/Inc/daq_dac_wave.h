@@ -43,22 +43,58 @@ typedef enum {
  * for bit; the write-level guard (daq_dac_guard_window) re-checks against
  * the measured VDDA. */
 #define DAQ_DAC_VREF_V 3.3
-/* Output limit at the DAC pin, chosen to protect the analog inputs a DAC
- * output can be looped into (docs/dac-validation.md). Every request outside
- * it is refused (DAQ_DAC_RESULT_OUT_OF_RANGE); nothing ever writes a code
- * outside DAQ_DAC_CODE_LO..DAQ_DAC_CODE_HI. Note: with the buffer on, the
- * datasheet's specified-accuracy range starts at 0.2 V, so 0.10-0.20 V
- * settings may read a few millivolts off. */
-#define DAQ_DAC_MIN_V 0.10
-#define DAQ_DAC_MAX_V 2.00
-/* Request tolerance: float32 sums such as 1.9f + 0.1f may land a fraction of
- * a microvolt past a limit; this is far below one code (0.81 mV). */
+/* ===================================================================== *
+ *  OUTPUT GAIN: P10 connector volts = DAQ_DAC_OUTPUT_GAIN x DAC-pin volts.
+ *
+ *  SAFE DEFAULT 2: the planned U19 rework makes the buffer x2. Before the
+ *  rework U19 latches to a rail regardless of the code, so 2 is also the
+ *  conservative value then: it holds the PIN to half the connector window.
+ *
+ *  DANGER: building with -DDAQ_DAC_OUTPUT_GAIN=1 (CMake option of the same
+ *  name) for a board whose U19 IS reworked to x2 lets the CONNECTOR reach
+ *  2 x DAQ_DAC_CONNECTOR_MAX_V (4.00 V) and can damage the analog input
+ *  the output is looped into. Set 1 only for a board whose P10 really
+ *  follows the pin 1:1, and never make 1 the default.
+ *  README "DAC output limit" and docs/dac-validation.md.
+ * ===================================================================== */
+#ifndef DAQ_DAC_OUTPUT_GAIN
+#define DAQ_DAC_OUTPUT_GAIN 2
+#endif
+#if DAQ_DAC_OUTPUT_GAIN < 1 || DAQ_DAC_OUTPUT_GAIN > 4
+#error "DAQ_DAC_OUTPUT_GAIN must be an integer 1..4 (connector volts per pin volt); 2 is the safe default"
+#endif
+
+/* Output limit AT THE P10 CONNECTOR, chosen to protect the analog inputs a
+ * DAC output can be looped into (docs/dac-validation.md). Every request is
+ * in connector volts and is refused outside this window
+ * (DAQ_DAC_RESULT_OUT_OF_RANGE). Integer millivolts so the code window
+ * below is a compile-time constant. */
+#define DAQ_DAC_CONNECTOR_MIN_MV 100
+#define DAQ_DAC_CONNECTOR_MAX_MV 2000
+#define DAQ_DAC_CONNECTOR_MIN_V (DAQ_DAC_CONNECTOR_MIN_MV / 1000.0)
+#define DAQ_DAC_CONNECTOR_MAX_V (DAQ_DAC_CONNECTOR_MAX_MV / 1000.0)
+/* The same window at the DAC pin, derived: 0.05-1.00 V at gain 2. Tables,
+ * the network command and the write guard work in pin volts. Note: with
+ * the buffer on, the datasheet's specified-accuracy range starts at 0.2 V
+ * at the pin, so pin levels of 0.05-0.20 V (0.10-0.40 V at the connector
+ * at gain 2) may read a few millivolts off. */
+#define DAQ_DAC_MIN_V (DAQ_DAC_CONNECTOR_MIN_V / DAQ_DAC_OUTPUT_GAIN)
+#define DAQ_DAC_MAX_V (DAQ_DAC_CONNECTOR_MAX_V / DAQ_DAC_OUTPUT_GAIN)
+/* Request tolerance, connector volts: float32 sums such as 1.9f + 0.1f may
+ * land a fraction of a microvolt past a limit; this is far below one code
+ * (0.81 mV at the pin). */
 #define DAQ_DAC_LIMIT_TOLERANCE_V 1e-6
 /* The only codes the DAC ever plays: the smallest code at or above
- * DAQ_DAC_MIN_V, ceil(0.10 * 4095 / 3.3) = 125 (0.1007 V), and the largest
- * at or below DAQ_DAC_MAX_V, floor(2.00 * 4095 / 3.3) = 2481 (1.9993 V). */
-#define DAQ_DAC_CODE_LO 125U
-#define DAQ_DAC_CODE_HI 2481U
+ * DAQ_DAC_MIN_V and the largest at or below DAQ_DAC_MAX_V for the nominal
+ * 3.3 V reference. Gain 2: ceil(0.05 * 4095 / 3.3) = 63 (0.0508 V pin,
+ * 0.1015 V connector) and floor(1.00 * 4095 / 3.3) = 1240 (0.9993 V pin,
+ * 1.9985 V connector). Gain 1 would give 125 and 2481. */
+#define DAQ_DAC_VREF_MV 3300
+#define DAQ_DAC_CODE_LO \
+  ((unsigned)((DAQ_DAC_CONNECTOR_MIN_MV * 4095 + DAQ_DAC_VREF_MV * DAQ_DAC_OUTPUT_GAIN - 1) / \
+              (DAQ_DAC_VREF_MV * DAQ_DAC_OUTPUT_GAIN)))
+#define DAQ_DAC_CODE_HI \
+  ((unsigned)((DAQ_DAC_CONNECTOR_MAX_MV * 4095) / (DAQ_DAC_VREF_MV * DAQ_DAC_OUTPUT_GAIN)))
 
 /* Trigger timers (TIM7 on APB1, TIM15 on APB2) run at 160 MHz on this board. */
 #define DAQ_DAC_TIMER_CLOCK_HZ 160000000U
@@ -102,7 +138,7 @@ typedef struct {
   uint16_t steps;     /* Staircase. */
   uint16_t phase_q16; /* Start phase, turns x 65536. */
   uint16_t duty_q16;  /* Square high fraction x 65536. */
-  float amplitude_v;  /* DAC-pin volts (peak). */
+  float amplitude_v;  /* DAC-pin volts (peak); connector = gain x pin. */
   float offset_v;     /* DAC-pin volts. */
 } daq_dac_wave_params_t;
 

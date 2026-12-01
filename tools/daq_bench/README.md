@@ -84,9 +84,14 @@ With `--simulate` a "simulate CAN traffic" switch shows the network lock-out.
 - A bench request never touches a channel the station drives; a station
   command replaces a bench output at once.
 - A cached flight state must be Startup or Idle (no state is fine).
-- DC levels only, 0.10–2.00 V at the DAC pin (the limits are read from the
-  board's INFO). Out-of-range levels are refused by this tool before sending
-  and by the board with result 7; the output is unchanged.
+- DC levels only, **in P10 connector volts**, 0.10–2.00 V at the connector
+  (the limits and the board's output gain are read from INFO; at the default
+  gain 2 the DAC pin sees 0.05–1.00 V). Out-of-range levels are refused by
+  this tool before sending and by the board with result 7; the output is
+  unchanged. The setpoint and the applied level are connector volts; the
+  data-register and ADC4 readback values are pin volts (connector = gain x
+  pin). Levels below 0.40 V at the connector (0.20 V at the pin) are outside
+  the DAC's specified-accuracy range and may read a few millivolts off.
 - Each output has a lease (1–10 s, default 3 s). The tool repeats the
   identical SET_DAC with a fresh request id about every lease/3; if the tool
   dies or the cable is pulled, the output turns off within the lease

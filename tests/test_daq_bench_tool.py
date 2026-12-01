@@ -58,19 +58,19 @@ class CodecTests(unittest.TestCase):
     def test_crc_matches_zlib_and_golden_frame(self):
         self.assertEqual(P.crc32(b"123456789"), 0xCBF43926)
         frame = P.encode_frame(P.HELLO, 7)
-        self.assertEqual(frame, bytes.fromhex("a55a0101070000") + bytes([0x4D, 0xAF, 0xB1, 0x46]))
+        self.assertEqual(frame, bytes.fromhex("a55a0201070000") + bytes([0x9D, 0xD5, 0x11, 0x01]))
         body = frame[2:-4]
         self.assertEqual(struct.unpack("<I", frame[-4:])[0], zlib.crc32(body))
         payload = P.build_stream(10)
         frame = P.encode_frame(P.STREAM, 7, payload)
-        self.assertEqual(frame.hex(), "a55a01040702000a00cd6a4c42")
+        self.assertEqual(frame.hex(), "a55a02040702000a005070a473")
 
     def test_round_trip_every_message(self):
         info = P.default_info()
         self.assertEqual(P.parse_info(P.encode_info(info)), info)
         self.assertEqual(len(P.encode_info(info)), P.INFO_BYTES)
-        st = P.Status(99, True, False, 0xFF, 8, 3.3125, 125, 2481, 0, 10, 2, [
-            P.DacStatus(True, 1, 0, 0, 77, 1.25, 1.25048828125, 1.2470703125, 1551),
+        st = P.Status(99, True, False, 0xFF, 8, 3.3125, 63, 1240, 0, 10, 2, [
+            P.DacStatus(True, 1, 0, 0, 77, 1.25, 0.625244140625, 0.62353515625, 776),
             P.DacStatus(False, 0, 6, 8, 78, None, None, None, 0)])
         raw = P.encode_status(st)
         self.assertEqual(len(raw), P.STATUS_BYTES)
@@ -93,7 +93,7 @@ class CodecTests(unittest.TestCase):
         self.assertEqual((e.code, e.request_type, e.board_version), (1, P.HELLO, 1))
         for t, payload in ((P.HELLO, b""), (P.SAMPLE, P.encode_sample(s)), (P.ERROR, b"\x05\x05\x01")):
             frames = P.Decoder().feed(P.encode_frame(t, 200, payload))
-            self.assertEqual(frames, [P.Frame(1, t, 200, payload)])
+            self.assertEqual(frames, [P.Frame(P.VERSION, t, 200, payload)])
 
     def test_strict_lengths(self):
         with self.assertRaises(P.ProtocolError):
@@ -167,7 +167,7 @@ class CodecTests(unittest.TestCase):
 class VersionTests(unittest.TestCase):
     def test_reply_with_another_version_stops_the_client(self):
         lb = LoopbackTransport(echo=True)  # Our own request echoes back and is ignored.
-        lb.inject(P.encode_frame(P.INFO, 1, P.encode_info(P.default_info()), version=2))
+        lb.inject(P.encode_frame(P.INFO, 1, P.encode_info(P.default_info()), version=1))
         client = BenchClient(lb, timeout=0.2, retries=0, keepalive_thread=False)
         with self.assertRaises(P.VersionMismatch):
             client.hello()
@@ -182,11 +182,11 @@ class VersionTests(unittest.TestCase):
 
     def test_simulator_answers_a_foreign_version_with_error_1(self):
         board = SimBoard()
-        board.rx(P.encode_frame(P.HELLO, 4, version=2), 0)
+        board.rx(P.encode_frame(P.HELLO, 4, version=1), 0)
         frames = P.Decoder().feed(board.poll(1))
         self.assertEqual(frames[0].type, P.ERROR)
         self.assertEqual(P.parse_error(frames[0].payload).code, P.ERR_VERSION)
-        client, board, _ = sim(reply_version=2)
+        client, board, _ = sim(reply_version=1)
         with self.assertRaises(P.VersionMismatch):
             client.hello()
 
@@ -216,8 +216,8 @@ class SimulatorTests(unittest.TestCase):
         self.assertIsNone(r.applied_v)
         st = client.status().dac[0]
         self.assertTrue(st.active)
-        self.assertAlmostEqual(st.setpoint_v, 1.0, places=6)
-        self.assertEqual(st.code, 1241)
+        self.assertAlmostEqual(st.setpoint_v, 1.0, places=6)  # Connector volts.
+        self.assertEqual(st.code, 620)  # Pin 0.50 V at gain 2.
         with self.assertRaises(P.LimitError):
             client.set_dac(0, 2.0000011)
 
@@ -273,10 +273,11 @@ class SimulatorTests(unittest.TestCase):
         client, board, _ = sim()
         client.set_dac(0, 1.5)
         s = client.read()
-        self.assertEqual(board.dac[0].code, 1861)  # floor(1.5 * 4095 / 3.3 + 0.5)
-        self.assertAlmostEqual(s.dac_output_v[0], 1861 * 3.3 / 4095, places=5)
-        self.assertAlmostEqual(s.dac_readback_v[0], 1.5, delta=0.02)
-        self.assertAlmostEqual(s.analog_named["SAR_IN1"], 1.5, delta=0.02)
+        # 1.5 V at the connector is 0.75 V at the pin: floor(0.75 * 4095 / 3.3 + 0.5).
+        self.assertEqual(board.dac[0].code, 931)
+        self.assertAlmostEqual(s.dac_output_v[0], 931 * 3.3 / 4095, places=5)
+        self.assertAlmostEqual(s.dac_readback_v[0], 0.75, delta=0.01)  # Pin volts.
+        self.assertAlmostEqual(s.analog_named["SAR_IN1"], 1.5, delta=0.02)  # Jumper from P10.
         self.assertIsNone(s.dac_output_v[1])
         kg = [client.read().mcp[0].calibrated for _ in range(20)]
         self.assertTrue(5 < min(kg) and max(kg) < 20 and len(set(kg)) > 1)  # Noisy load cell.
@@ -340,7 +341,7 @@ class ClientTests(unittest.TestCase):
                 return self.inner.read(timeout)
 
         client.t = Lossy(client.t)
-        self.assertEqual(client.hello().dac_code_hi, 2481)
+        self.assertEqual(client.hello().dac_code_hi, 1240)
 
     def test_stream_keeps_the_session_alive(self):
         client, board, clock = sim()
@@ -475,7 +476,7 @@ class WebTests(unittest.TestCase):
                                origin=self.base)
         self.assertEqual(code, 200, body)
         self.assertTrue(body["ok"])
-        self.assertEqual(body["result"]["code"], 1551)
+        self.assertEqual(body["result"]["code"], 776)  # 1.25 V connector = 0.625 V pin.
         self.assertTrue(self.board.dac[0].active)
 
         sent_before = sum(1 for f in self.board.tx_log if f.type == P.DAC_RESULT)

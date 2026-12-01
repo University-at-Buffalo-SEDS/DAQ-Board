@@ -115,8 +115,10 @@ static void op_limits(void *user, daq_bench_limits_t *out)
 {
   (void)user;
   *out = (daq_bench_limits_t){
-      .dac_min_v = (float)DAQ_DAC_MIN_V, .dac_max_v = (float)DAQ_DAC_MAX_V,
-      .dac_vref_nominal_v = (float)DAQ_DAC_VREF_V,
+      .dac_connector_min_v = (float)DAQ_DAC_CONNECTOR_MIN_V,
+      .dac_connector_max_v = (float)DAQ_DAC_CONNECTOR_MAX_V,
+      .dac_vref_nominal_v = (float)DAQ_DAC_VREF_V, .dac_gain = (float)DAQ_DAC_OUTPUT_GAIN,
+      .dac_pin_min_v = (float)DAQ_DAC_MIN_V, .dac_pin_max_v = (float)DAQ_DAC_MAX_V,
       .dac_code_lo = DAQ_DAC_CODE_LO, .dac_code_hi = DAQ_DAC_CODE_HI,
       .lease_min_ms = DAQ_DAC_LEASE_MIN_MS, .lease_max_ms = DAQ_DAC_LEASE_MAX_MS,
       .lease_default_ms = DAQ_DAC_LEASE_DEFAULT_MS, .dac_control = dac_control_built() ? 1U : 0U};
@@ -145,7 +147,7 @@ static void op_status(void *user, daq_bench_status_t *out)
     out->dac[c].off_reason = info.ch[c].off_reason;
     out->dac[c].bench_result = info.ch[c].bench_result;
     out->dac[c].bench_sequence = info.ch[c].bench_sequence;
-    out->dac[c].setpoint_v = info.ch[c].setpoint_v;
+    out->dac[c].setpoint_v = daq_dac_pin_to_connector(info.ch[c].setpoint_v);
     out->dac[c].output_v = info.ch[c].output_v;
     out->dac[c].readback_v = info.ch[c].readback_v;
     out->dac[c].code = info.ch[c].code;
@@ -191,7 +193,7 @@ static bool op_dac_done(void *user, uint8_t channel, uint32_t request_id, uint8_
   if (channel >= 2U || info.ch[channel].bench_sequence != request_id) return false;
   *result = info.ch[channel].bench_result;
   const bool mine = info.ch[channel].active && info.ch[channel].owner == DAQ_DAC_OWNER_BENCH;
-  *applied_v = mine ? daq_dac_code_to_volts(info.ch[channel].code) : NAN;
+  *applied_v = mine ? daq_dac_pin_to_connector(daq_dac_code_to_volts(info.ch[channel].code)) : NAN;
   *code = mine ? info.ch[channel].code : 0U;
   return true;
 }

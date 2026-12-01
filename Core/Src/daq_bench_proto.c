@@ -117,8 +117,8 @@ void daq_bench_encode_info(const daq_bench_limits_t *l, uint8_t *out)
   out[1] = 1U; /* Board kind: DAQ. */
   out[2] = 2U; /* DAC channels. */
   out[3] = DAQ_BENCH_MCP_CHANNELS;
-  wrf(out + 4, l->dac_min_v);
-  wrf(out + 8, l->dac_max_v);
+  wrf(out + 4, l->dac_connector_min_v);
+  wrf(out + 8, l->dac_connector_max_v);
   wrf(out + 12, l->dac_vref_nominal_v);
   wr16(out + 16, l->dac_code_lo);
   wr16(out + 18, l->dac_code_hi);
@@ -129,6 +129,9 @@ void daq_bench_encode_info(const daq_bench_limits_t *l, uint8_t *out)
   out[28] = l->dac_control ? 1U : 0U;
   out[29] = DAQ_BENCH_ANALOG_VALUES;
   wr16(out + 30, DAQ_BENCH_PAYLOAD_MAX);
+  wrf(out + 32, l->dac_gain);
+  wrf(out + 36, l->dac_pin_min_v);
+  wrf(out + 40, l->dac_pin_max_v);
 }
 
 void daq_bench_encode_status(const daq_bench_status_t *s, uint8_t *out)
@@ -340,9 +343,11 @@ static size_t handle(daq_bench_server_t *srv, uint8_t version, uint8_t type, uin
       if (!limits.dac_control || !srv->ops.set_dac || !srv->ops.dac_done)
         return dac_result_frame(srv, &r, seq, DAQ_BENCH_DAC_UNAVAILABLE, NAN, 0U, out, cap);
       if (r.enable) {
-        /* Refused here, before anything is queued: the output is unchanged. */
+        /* Refused here, before anything is queued: the output is unchanged.
+         * r.volts is connector volts; the check takes the pin command. */
         const daq_dac_command_t probe = {.channel = r.channel, .enable = 1U,
-                                         .waveform = DAQ_DAC_WAVE_DC, .offset_v = r.volts};
+                                         .waveform = DAQ_DAC_WAVE_DC,
+                                         .offset_v = daq_dac_connector_to_pin(r.volts)};
         const daq_dac_result_t range = daq_dac_check_range(&probe);
         if (range != DAQ_DAC_RESULT_OK)
           return dac_result_frame(srv, &r, seq, (uint8_t)range, NAN, 0U, out, cap);

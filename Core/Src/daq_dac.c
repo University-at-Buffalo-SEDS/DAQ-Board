@@ -299,12 +299,12 @@ void daq_dac_emergency_off(uint8_t reason)
   ++g_daq_dac_emergency_offs;
 }
 
-void daq_dac_submit_bench(uint8_t channel, uint8_t enable, float volts, uint16_t lease_ms,
+void daq_dac_submit_bench(uint8_t channel, uint8_t enable, float connector_v, uint16_t lease_ms,
                           uint32_t sequence)
 {
   if (channel >= DAQ_DAC_CHANNELS) return;
   const daq_dac_command_t command = {.channel = channel, .enable = enable ? 1U : 0U,
-      .waveform = DAQ_DAC_WAVE_DC, .offset_v = volts, .lease_ms = lease_ms, .sequence = sequence};
+      .waveform = DAQ_DAC_WAVE_DC, .offset_v = daq_dac_connector_to_pin(connector_v), .lease_ms = lease_ms, .sequence = sequence};
   ++g_daq_dac_bench_commands;
   const uint32_t mask = dac_lock();
   g_bench_pending[channel] = command; /* Latest request per channel wins. */

@@ -18,32 +18,48 @@ Hardware, safety gating and the ADC validation workflow are in
 
 ## Output model
 
-Volts here are **DAC-pin volts**. P10 carries 2 x pin volts once the U19
-buffer is reworked (see dac-validation.md). GroundStation converts.
+Requests are made in **P10 connector volts**; tables, the network command
+and status carry **DAC-pin volts**. The two are tied by the build-time
+output gain `G = DAQ_DAC_OUTPUT_GAIN` (connector V = G x pin V), **2 by
+default** for the planned x2 U19 rework (see dac-validation.md and the
+README's "DAC output limit" for the risk of building `G = 1`). GroundStation
+converts connector to pin volts with the same gain before it sends; the
+ST-Link bench sends connector volts and the board converts.
 
-- Code: 12 bits, `V = code * 3.3 / 4095`. One code is 0.806 mV.
-- **Output limit: 0.10 to 2.00 V** at the pin, chosen to protect the analog
-  inputs a DAC output can be looped into. Codes `CODE_LO = 125`
-  (`ceil(0.10 * 4095 / 3.3)`, 0.1007 V) to `CODE_HI = 2481`
-  (`floor(2.00 * 4095 / 3.3)`, 1.9993 V). No code outside this window is ever
+- Code: 12 bits, `V_pin = code * 3.3 / 4095`. One code is 0.806 mV at the
+  pin (1.61 mV at the connector at G = 2).
+- **Output limit: 0.10 to 2.00 V at the P10 connector**, chosen to protect
+  the analog inputs a DAC output can be looped into. The pin window derives
+  from it: **0.05 to 1.00 V at the pin** at G = 2. Codes
+  `CODE_LO = ceil(0.10 / G * 4095 / 3.3)` and
+  `CODE_HI = floor(2.00 / G * 4095 / 3.3)`: at G = 2, **63** (0.0508 V pin,
+  0.1015 V connector) to **1240** (0.9993 V pin, 1.9985 V connector); at
+  G = 1 they would be 125 and 2481. No code outside this window is ever
   written, by any path.
+- Accuracy: with the output buffer on, the datasheet specifies DAC accuracy
+  from 0.2 V at the pin. At G = 2, pin levels of 0.05-0.20 V (0.10-0.40 V at
+  the connector) are allowed but may read a few millivolts off.
 - Requests outside the limit are **refused**, not clamped: result 7
   (`OUT_OF_RANGE`), and whatever was running keeps running unchanged. With
-  `o` and `a` the request's f32 offset and amplitude widened to double and a
-  tolerance of 1e-6 V: DC is accepted when `0.10 - 1e-6 <= o <= 2.00 + 1e-6`;
-  every other waveform when also `a >= 0`, `o - a >= 0.10 - 1e-6` and
-  `o + a <= 2.00 + 1e-6` (every waveform stays within `o +/- a`).
-  `daq_dac_clamp` still trims offset then amplitude into the limit as a second
-  layer; for an accepted request that only removes float rounding.
-- Volts to code: `code = floor(v * 4095.0 / 3.3 + 0.5)`, evaluated left to
-  right in IEEE-754 double, then saturated to `CODE_LO..CODE_HI`. NaN and
-  `v <= 0` give `CODE_LO`.
+  `o` and `a` the command's f32 pin offset and amplitude widened to double
+  and multiplied by `G` (connector volts; exact at G = 2), and a tolerance of
+  1e-6 V: DC is accepted when `0.10 - 1e-6 <= G*o <= 2.00 + 1e-6`; every
+  other waveform when also `a >= 0`, `G*o - G*a >= 0.10 - 1e-6` and
+  `G*o + G*a <= 2.00 + 1e-6` (every waveform stays within `o +/- a`). So at
+  G = 2, connector 0.10 and 2.00 V are accepted and 0.0999 and 2.0001 V are
+  refused. `daq_dac_clamp` still trims offset then amplitude into the pin
+  window as a second layer; for an accepted request that only removes float
+  rounding.
+- Volts to code: `code = floor(v * 4095.0 / 3.3 + 0.5)` with `v` in pin
+  volts, evaluated left to right in IEEE-754 double, then saturated to
+  `CODE_LO..CODE_HI`. NaN and `v <= 0` give `CODE_LO`.
 - Write-level guard: before a table is played (and again whenever the
   measured VDDA changes), `daq_dac.c` clamps every code into the window that
-  keeps the pin inside 0.10-2.00 V for the **measured** VDDA (VREFINT), so a
-  lifted +3V3A cannot push the output past 2.00 V. It is expected never to
-  act; any clamp is counted (`g_daq_dac_guard_clamps`), sets status flag bit
-  3, and the reported table CRC is that of the clamped table.
+  keeps the pin inside the derived pin window (0.05-1.00 V at G = 2) for the
+  **measured** VDDA (VREFINT), so a lifted +3V3A cannot push the connector
+  past 2.00 V. It is expected never to act; any clamp is counted
+  (`g_daq_dac_guard_clamps`), sets status flag bit 3, and the reported table
+  CRC is that of the clamped table.
   `v` is the single-precision value from the command or status, widened to
   double exactly.
 
@@ -74,7 +90,8 @@ It is within 1e-11 of the true sine; one DAC code is 2.4e-4 of full scale.
 
 ## Waveforms
 
-`a` = amplitude (peak), `o` = offset, both pin volts as applied. `n` = table
+`a` = amplitude (peak), `o` = offset, both pin volts as applied (the
+connector sees `G` times these). `n` = table
 length. Each sample `i` in `0..n-1` has value `v_i`, and the table entry is
 `code(v_i)`. Periodic waves use the phase
 `x_i = frac(i / n + phase_q16 / 65536)`, where `frac(z) = z - floor(z)`.
@@ -175,22 +192,24 @@ playing, so GroundStation can regenerate the table from the applied
 parameters in the same status and confirm the DAQ plays exactly what it
 previewed.
 
-Golden vectors (offset 1.05 V, amplitude 0.95 V unless noted, 160 MHz; the
-request's 0.95f is trimmed by float rounding to 0.949999928f):
+Golden vectors (pin volts: offset 0.525 V, amplitude 0.475 V unless noted,
+which is 1.05 +/- 0.95 V at the connector at G = 2, the whole connector
+window; 160 MHz; the request's 0.475f is trimmed by float rounding to
+0.474999994f):
 
 | Case | Parameters | n | psc | arr | CRC |
 |---|---|---|---|---|---|
-| sine10 | sine 10 Hz | 256 | 0 | 62499 | E78D1CA2 |
-| sine123p90 | sine 123.4 Hz, phase 16384 | 236 | 0 | 5493 | A0BC4852 |
-| square50d25 | square 50 Hz, duty 16384 | 256 | 0 | 12499 | EA59EBFD |
-| tri1 | triangle 1 Hz | 256 | 9 | 62499 | BCF4F94F |
-| saw7777 | sawtooth up 7777 Hz | 18 | 0 | 1142 | 587B142D |
-| sawdown2p5 | sawtooth down 2.5 Hz | 256 | 3 | 62499 | 62B6ECBB |
-| stair11 | staircase 11 steps x 500 ms | 11 | 1249 | 63999 | 0FEA7B9F |
-| noise1k | noise 1000 S/s, amplitude 0.5 V | 256 | 3 | 39999 | 719BBB61 |
-| chirp10to1k | chirp 10 to 1000 Hz linear, 10 s | 200 | 1 | 39999 | B4D28B86 |
-| dc1p25 | DC 1.25 V | 1 | none | none | 2F22AB05 |
-| shape | arbitrary: 64-sample triangle shape `floor(32767 * (x<0.5 ? -1+4x : 3-4x) + 0.5)` (shape CRC 79119F9E), 100 Hz, phase 16384 | 64 | 0 | 24999 | F66FA212 |
+| sine10 | sine 10 Hz | 256 | 0 | 62499 | B4861FE6 |
+| sine123p90 | sine 123.4 Hz, phase 16384 | 236 | 0 | 5493 | 4994BE4A |
+| square50d25 | square 50 Hz, duty 16384 | 256 | 0 | 12499 | F12AEFB8 |
+| tri1 | triangle 1 Hz | 256 | 9 | 62499 | 1C24A88D |
+| saw7777 | sawtooth up 7777 Hz | 18 | 0 | 1142 | D23F3AF7 |
+| sawdown2p5 | sawtooth down 2.5 Hz | 256 | 3 | 62499 | D8E5CFBE |
+| stair11 | staircase 11 steps x 500 ms | 11 | 1249 | 63999 | CBEAB606 |
+| noise1k | noise 1000 S/s, amplitude 0.25 V | 256 | 3 | 39999 | 8DC0DA1C |
+| chirp10to1k | chirp 10 to 1000 Hz linear, 10 s | 200 | 1 | 39999 | 73B0C7C7 |
+| dc0p625 | DC 0.625 V (1.25 V connector) | 1 | none | none | 1009C94D |
+| shape | arbitrary: 64-sample triangle shape `floor(32767 * (x<0.5 ? -1+4x : 3-4x) + 0.5)` (shape CRC 79119F9E), 100 Hz, phase 16384 | 64 | 0 | 24999 | 4AA328B7 |
 
 The DAQ host tests (`tests/test_dac_waveforms.py`) and the GroundStation unit
 tests assert these values.
@@ -205,7 +224,7 @@ tests assert these values.
 | 1 | channel (0, 1; 0xFF = all, disable only) |
 | 2 | enable (0/1) |
 | 3 | waveform (table above) |
-| 4-7 | f32 amplitude_v (pin) |
+| 4-7 | f32 amplitude_v (pin: the station divides its connector request by G) |
 | 8-11 | f32 offset_v (pin) |
 | 12-15 | f32 frequency_hz (chirp start; noise sample rate; arbitrary repetitions/s) |
 | 16-17 | u16 steps |
@@ -247,8 +266,8 @@ Then two channel blocks of 52 bytes each (channel 0 at 8, channel 1 at 60):
 | 4 | off_reason (0 none, 1 commanded, 2 flight state, 3 abort, 4 lease, 5 hardware, 6 network came up while the ST-Link bench drove it) |
 | 5 | wave flags |
 | 6 | u16 steps |
-| 8 | f32 amplitude_v |
-| 12 | f32 offset_v |
+| 8 | f32 amplitude_v (pin; connector = G x) |
+| 12 | f32 offset_v (pin; connector = G x) |
 | 16 | f32 actual_frequency_hz |
 | 20 | u32 actual_dwell_ms |
 | 24 | u32 sequence |

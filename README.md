@@ -143,26 +143,44 @@ managed variables, and command/ACK traffic.
 ## DAC output limit
 
 The DAC1 signal generator ([dac-validation.md](docs/dac-validation.md)) is
-limited to **0.10–2.00 V at the DAC pin** (codes 125–2481 of 4095 at the
-nominal 3.3 V VDDA) so it cannot damage the analog inputs it is looped into.
-After the planned x2 buffer rework, P10 carries twice that (0.20–4.00 V).
+limited to **0.10–2.00 V at the P10 connector** so it cannot damage the
+analog inputs it is looped into. Every request (GroundStation, ST-Link bench)
+is in connector volts.
 
+- **Output gain.** Connector volts = `DAQ_DAC_OUTPUT_GAIN` x DAC-pin volts,
+  a build option (CMake `-DDAQ_DAC_OUTPUT_GAIN=<1..4>`, default **2**, the
+  planned x2 U19 rework). The pin window and the DAC codes derive from it:
+  at gain 2 the pin is held to **0.05–1.00 V**, codes **63–1240** of 4095 at
+  the nominal 3.3 V VDDA (gain 1 would give 0.10–2.00 V and 125–2481).
+  Before the rework U19 latches to a rail regardless of the code, so 2 is
+  also the safe value then.
+- **Danger: never build gain 1 for a reworked board.** With gain 1 the pin
+  may reach 2.00 V, and a x2 U19 then puts up to **4.00 V on P10**, twice the
+  limit, into whatever input is looped there. Gain 1 is only for a board
+  whose P10 really follows the pin 1:1, and must never become the default.
+  CMake warns whenever the gain is not 2, and `tools/daq_bench info` shows
+  the gain the board was built with. GroundStation divides by its own gain
+  (`backend/src/daq_dac/model.rs` `BUFFER_GAIN`, 2): keep the two equal.
+- Accuracy: with the output buffer on, the datasheet specifies DAC accuracy
+  from 0.2 V at the pin, so at gain 2 levels of 0.10–0.40 V at the connector
+  (0.05–0.20 V at the pin) are allowed but may read a few millivolts off.
 - A request whose levels leave the limit (DC level, or offset -/+ amplitude
   for any waveform) is **refused** with result 7 (`OUT_OF_RANGE`) and the
-  output is left unchanged. GroundStation and the ST-Link bench tool refuse
-  such requests before sending them.
-- The volts-to-code conversion saturates to 125–2481, so no table can hold an
-  out-of-range code.
+  output is left unchanged: 0.10 and 2.00 V are accepted, 0.0999 and 2.0001 V
+  refused. GroundStation and the ST-Link bench tool refuse such requests
+  before sending them.
+- The volts-to-code conversion saturates to the derived code window, so no
+  table can hold an out-of-range code.
 - A last-resort guard where the firmware writes the DAC clamps every code
-  into the window that keeps the pin within the limit for the **measured**
-  VDDA (a lifted +3V3A lowers the top code). It should never act; if it
-  does, `g_daq_dac_guard_clamps` counts it and `DAQ_DAC_STATUS` flag bit 3 is
-  set.
+  into the window that keeps the pin within the derived pin window for the
+  **measured** VDDA (a lifted +3V3A lowers the top code). It should never
+  act; if it does, `g_daq_dac_guard_clamps` counts it and `DAQ_DAC_STATUS`
+  flag bit 3 is set.
 - At boot, reset and whenever no one drives it, the DAC is disabled: the pin
   is high impedance and the 1 MOhm pulldown holds it at 0 V. This is safer
   than driving 0.10 V.
-- Change the limit only in `Core/Inc/daq_dac_wave.h` (`DAQ_DAC_MIN_V`,
-  `DAQ_DAC_MAX_V`, `DAQ_DAC_CODE_LO`, `DAQ_DAC_CODE_HI`), together with
+- Change the connector limit only in `Core/Inc/daq_dac_wave.h`
+  (`DAQ_DAC_CONNECTOR_MIN_MV`, `DAQ_DAC_CONNECTOR_MAX_MV`), together with
   GroundStation's `backend/src/daq_dac/model.rs` and `waveform.rs`.
 
 ## ST-Link bench link

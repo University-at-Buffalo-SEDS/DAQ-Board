@@ -1,4 +1,8 @@
-"""DAQ ST-Link bench link codec, protocol version 1 (stdlib only).
+"""DAQ ST-Link bench link codec, protocol version 2 (stdlib only).
+
+Version 2: every DAC level (SET_DAC, DAC_RESULT, STATUS setpoint) is in P10
+CONNECTOR volts, and INFO reports the board's output gain (connector volts
+per DAC-pin volt) with the connector and derived pin windows.
 
 docs/stlink-bench.md is the normative text; Core/Src/daq_bench_proto.c is the
 firmware side. Everything here is pure: no I/O, no clocks.
@@ -11,7 +15,7 @@ import zlib
 from dataclasses import dataclass, field, asdict
 from typing import Any
 
-VERSION = 1
+VERSION = 2
 SYNC = b"\xA5\x5A"
 HEADER_BYTES = 7
 CRC_BYTES = 4
@@ -105,7 +109,7 @@ ANALOG_NAMES = (
 )
 ANALOG_UNITS = ("V",) * 10 + ("A", "A") + ("V", "V", "V", "A", "V")
 
-INFO_BYTES = 32
+INFO_BYTES = 44
 STATUS_BYTES = 32 + 2 * 24
 SAMPLE_BYTES = 16 + 1 + MCP_CHANNELS * 22 + 1 + 4 * ANALOG_VALUES + 1 + 16
 SET_DAC_BYTES = 12
@@ -237,6 +241,7 @@ def parse_stream(payload: bytes) -> int:
 
 
 def build_set_dac(channel: int, enable: bool, volts: float, lease_ms: int, request_id: int) -> bytes:
+    """`volts` is the level at the P10 connector (the board divides by its gain)."""
     if channel not in (0, 1):
         raise ProtocolError(f"DAC channel {channel} is not 0 or 1")
     if not 0 <= int(lease_ms) <= 0xFFFF:
@@ -271,8 +276,8 @@ class Info:
     board_kind: int
     dac_channels: int
     mcp_channels: int
-    dac_min_v: float
-    dac_max_v: float
+    dac_min_v: float          # P10 connector volts.
+    dac_max_v: float          # P10 connector volts.
     dac_vref_nominal_v: float
     dac_code_lo: int
     dac_code_hi: int
@@ -283,12 +288,15 @@ class Info:
     dac_control: bool
     analog_values: int
     payload_max: int
+    dac_gain: float           # Connector volts per DAC-pin volt.
+    dac_pin_min_v: float      # dac_min_v / dac_gain.
+    dac_pin_max_v: float      # dac_max_v / dac_gain.
 
     def to_dict(self) -> dict:
         return asdict(self)
 
 
-_INFO = struct.Struct("<BBBBfffHHHHHHBBH")
+_INFO = struct.Struct("<BBBBfffHHHHHHBBHfff")
 
 
 def encode_info(info: Info) -> bytes:
@@ -296,20 +304,21 @@ def encode_info(info: Info) -> bytes:
                       info.dac_min_v, info.dac_max_v, info.dac_vref_nominal_v, info.dac_code_lo,
                       info.dac_code_hi, info.lease_min_ms, info.lease_max_ms, info.lease_default_ms,
                       info.stream_max_hz, 1 if info.dac_control else 0, info.analog_values,
-                      info.payload_max)
+                      info.payload_max, info.dac_gain, info.dac_pin_min_v, info.dac_pin_max_v)
 
 
 def parse_info(payload: bytes) -> Info:
     v = _INFO.unpack(_need(payload, INFO_BYTES, "INFO"))
     return Info(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12],
-                bool(v[13] & 1), v[14], v[15])
+                bool(v[13] & 1), v[14], v[15], v[16], v[17], v[18])
 
 
 def default_info(dac_control: bool = True) -> Info:
     """The firmware's constants (used by the simulator only; a connected host
     always takes the limits from the board's INFO)."""
-    return Info(VERSION, 1, DAC_CHANNELS, MCP_CHANNELS, f32(0.10), f32(2.00), f32(3.3), 125, 2481,
-                1000, 10000, 3000, STREAM_MAX_HZ, dac_control, ANALOG_VALUES, PAYLOAD_MAX)
+    return Info(VERSION, 1, DAC_CHANNELS, MCP_CHANNELS, f32(0.10), f32(2.00), f32(3.3), 63, 1240,
+                1000, 10000, 3000, STREAM_MAX_HZ, dac_control, ANALOG_VALUES, PAYLOAD_MAX,
+                2.0, f32(0.05), f32(1.00))
 
 
 # ---- STATUS ---------------------------------------------------------------------
@@ -563,8 +572,9 @@ def _limit(limits: Any, name: str) -> float:
 
 
 def check_dac_level(volts: float, limits: Any) -> None:
-    """Raise LimitError unless `volts` is a finite DC level the board accepts:
-    within [dac_min_v, dac_max_v] of `limits` (an Info or a dict from INFO)
+    """Raise LimitError unless `volts` (P10 connector volts) is a finite DC
+    level the board accepts: within the connector window [dac_min_v,
+    dac_max_v] of `limits` (an Info or a dict from INFO)
     with the firmware's 1e-6 V tolerance, compared after rounding to binary32
     as the level travels in SET_DAC."""
     if isinstance(volts, bool) or not isinstance(volts, (int, float)):
@@ -581,4 +591,5 @@ def check_dac_level(volts: float, limits: Any) -> None:
     except OverflowError:
         wire = math.inf
     if not (lo - LIMIT_TOLERANCE_V <= wire <= hi + LIMIT_TOLERANCE_V):
-        raise LimitError(f"DAC level {v:g} V is outside the board's limit {lo:.2f}..{hi:.2f} V")
+        raise LimitError(f"DAC level {v:g} V is outside the board's limit {lo:.2f}..{hi:.2f} V "
+                         "at the P10 connector")

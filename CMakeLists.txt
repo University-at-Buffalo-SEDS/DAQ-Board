@@ -235,6 +235,23 @@ else()
 endif()
 message(STATUS "ST-Link bench link: ${DAQ_BENCH_LINK_BUILT}")
 
+# DAC output gain: P10 connector volts = gain x DAC-pin volts. The output
+# limit (0.10-2.00 V) is AT THE CONNECTOR; the pin window and the DAC code
+# window derive from this gain (Core/Inc/daq_dac_wave.h).
+# !!! The SAFE default is 2 (the planned x2 U19 rework). Building gain 1 for
+# !!! a board whose U19 is reworked to x2 lets the connector reach 4.00 V and
+# !!! can damage whatever analog input the output is looped into. Never make
+# !!! 1 the default; set it only for a board whose P10 follows the pin 1:1.
+set(DAQ_DAC_OUTPUT_GAIN 2 CACHE STRING "DAC output gain, connector volts per pin volt (SAFE default 2; see README 'DAC output limit')")
+if(NOT DAQ_DAC_OUTPUT_GAIN MATCHES "^[1-4]$")
+    message(FATAL_ERROR "DAQ_DAC_OUTPUT_GAIN must be an integer 1..4, got '${DAQ_DAC_OUTPUT_GAIN}'")
+endif()
+if(NOT DAQ_DAC_OUTPUT_GAIN EQUAL 2)
+    message(WARNING "DAQ_DAC_OUTPUT_GAIN=${DAQ_DAC_OUTPUT_GAIN}, not the safe default 2: the DAC pin window is 0.10-2.00 V / ${DAQ_DAC_OUTPUT_GAIN}. On a board with the x2 U19 rework the P10 connector can exceed 2.00 V.")
+endif()
+target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE DAQ_DAC_OUTPUT_GAIN=${DAQ_DAC_OUTPUT_GAIN})
+message(STATUS "DAC output gain (connector/pin): ${DAQ_DAC_OUTPUT_GAIN}")
+
 set(LAUNCHCORE_DEVICE_DEFINE STM32U585xx)
 set(LAUNCHCORE_CMSIS_DEVICE_DIR "${CMAKE_SOURCE_DIR}/Drivers/CMSIS/Device/ST/STM32U5xx/Include")
 set(LAUNCHCORE_HAL_INCLUDE_DIR "${CMAKE_SOURCE_DIR}/Drivers/STM32U5xx_HAL_Driver/Inc")

@@ -56,7 +56,7 @@ def parse_args(argv):
     s.add_argument("--csv", type=Path, help="also record to this new CSV file (never overwritten)")
     d = add("set-dac", help="drive a DC level (held with lease keepalives)")
     d.add_argument("--channel", type=int, choices=(0, 1), required=True, help="0 = OUT1/PA4, 1 = OUT2/PA5")
-    d.add_argument("--volts", type=float, required=True, help="DAC-pin volts within the INFO limits")
+    d.add_argument("--volts", type=float, required=True, help="P10 connector volts within the INFO limits (the board divides by its gain)")
     d.add_argument("--lease-ms", type=int, default=0, help="lease (0 = board default)")
     d.add_argument("--hold", type=float, default=None,
                    help="seconds to hold, then turn off (default: until Ctrl-C; 0 = set once "
@@ -91,8 +91,9 @@ def fmt(v, digits=4):
 def print_info(info: P.Info, out) -> None:
     print(f"protocol v{info.protocol_version}, board kind {info.board_kind}, "
           f"{info.dac_channels} DAC / {info.mcp_channels} MCP / {info.analog_values} analog", file=out)
-    print(f"DAC limits {info.dac_min_v:.2f}..{info.dac_max_v:.2f} V (codes {info.dac_code_lo}.."
-          f"{info.dac_code_hi}, nominal ref {info.dac_vref_nominal_v:.2f} V)", file=out)
+    print(f"DAC limits {info.dac_min_v:.2f}..{info.dac_max_v:.2f} V at the P10 connector, output gain "
+          f"x{info.dac_gain:g} (pin {info.dac_pin_min_v:.3f}..{info.dac_pin_max_v:.3f} V, codes "
+          f"{info.dac_code_lo}..{info.dac_code_hi}, nominal ref {info.dac_vref_nominal_v:.2f} V)", file=out)
     print(f"lease {info.lease_min_ms}..{info.lease_max_ms} ms (default {info.lease_default_ms}), "
           f"stream <= {info.stream_max_hz} Hz, bench DAC control "
           f"{'built' if info.dac_control else 'NOT built'}", file=out)
@@ -106,8 +107,9 @@ def print_status(s: P.Status, out) -> None:
           f"frames {s.frames_ok} ok / {s.frames_bad} bad", file=out)
     for c, d in enumerate(s.dac):
         state = f"ON ({d.owner_name})" if d.active else f"off ({d.off_reason_name})"
-        print(f"OUT{c + 1}: {state} setpoint {fmt(d.setpoint_v)} V output {fmt(d.output_v)} V "
-              f"readback {fmt(d.readback_v)} V code {d.code} last bench {P.result_name(d.bench_result)}"
+        print(f"OUT{c + 1}: {state} setpoint {fmt(d.setpoint_v)} V (connector) data register "
+              f"{fmt(d.output_v)} V readback {fmt(d.readback_v)} V (pin) code {d.code} last bench "
+              f"{P.result_name(d.bench_result)}"
               f" #{d.bench_request_id}", file=out)
 
 
@@ -122,7 +124,7 @@ def print_sample(s: P.Sample, out) -> None:
               f"{fmt(m.calibrated, 3)} {m.unit_name} code {m.code} age {age}{flags}", file=out)
     print("  " + "  ".join(f"{n}={fmt(v)}" for n, v in s.analog_named.items()), file=out)
     for c in range(P.DAC_CHANNELS):
-        print(f"  OUT{c + 1}: data {fmt(s.dac_output_v[c])} V readback {fmt(s.dac_readback_v[c])} V",
+        print(f"  OUT{c + 1}: data {fmt(s.dac_output_v[c])} V readback {fmt(s.dac_readback_v[c])} V (pin)",
               file=out)
 
 
@@ -165,11 +167,13 @@ def cmd_set_dac(args, client: BenchClient, out, stop: threading.Event) -> int:
     if args.hold == 0:
         r = client.set_dac(args.channel, args.volts, args.lease_ms)
         emit(args, r, lambda r, o: print(f"OUT{r.channel + 1}: {r.result_name}, applied "
-                                         f"{fmt(r.applied_v)} V, code {r.code}", file=o), out)
+                                         f"{fmt(r.applied_v)} V at the connector, code {r.code}",
+                                         file=o), out)
         return 0 if r.ok else 3
     r = client.hold(args.channel, args.volts, args.lease_ms)
     emit(args, r, lambda r, o: print(f"OUT{r.channel + 1}: {r.result_name}, applied "
-                                     f"{fmt(r.applied_v)} V, code {r.code}", file=o), out)
+                                     f"{fmt(r.applied_v)} V at the connector, code {r.code}",
+                                     file=o), out)
     if not r.ok:
         return 3
     end = None if args.hold is None else client.clock() + args.hold

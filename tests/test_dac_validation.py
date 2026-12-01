@@ -12,12 +12,13 @@ CC = ['cc', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-funct
       '-fsanitize=address,undefined', '-fno-sanitize-recover=all']
 
 
-def run_c(test, code, include_dirs=(), sources=()):
+def run_c(test, code, include_dirs=(), sources=(), defines=()):
     with tempfile.TemporaryDirectory() as d:
         main = pathlib.Path(d) / 'main_test.c'
         main.write_text(code)
         exe = pathlib.Path(d) / 'dac-test'
-        args = CC + [f'-I{p}' for p in include_dirs] + [str(main), *map(str, sources), '-lm', '-o', str(exe)]
+        args = (CC + [f'-D{x}' for x in defines] + [f'-I{p}' for p in include_dirs]
+                + [str(main), *map(str, sources), '-lm', '-o', str(exe)])
         built = subprocess.run(args, text=True, capture_output=True)
         test.assertEqual(built.returncode, 0, built.stderr)
         ran = subprocess.run([str(exe)], text=True, capture_output=True)
@@ -50,35 +51,36 @@ int main(void){
   /* Codes round to nearest and saturate at the output limit (NaN is the low end). */
   assert(daq_dac_volts_to_code(0.0f)==DAQ_DAC_CODE_LO&&daq_dac_volts_to_code(-1)==DAQ_DAC_CODE_LO&&daq_dac_volts_to_code(NAN)==DAQ_DAC_CODE_LO);
   assert(daq_dac_volts_to_code(3.3f)==DAQ_DAC_CODE_HI&&daq_dac_volts_to_code(9)==DAQ_DAC_CODE_HI&&daq_dac_volts_to_code(INFINITY)==DAQ_DAC_CODE_HI);
-  /* Table maths is double: 1.65 V is code 2048, the float 1.65f just below it. */
-  assert(daq_dac_wave_volts_to_code(1.65)==2048&&daq_dac_volts_to_code(1.65f)==2047);
+  /* Pin volts (gain 2: half the connector level). Mid-scale 1.65 V is past
+   * the 1.00 V pin limit and saturates; 0.825 V is code 1024. */
+  assert(daq_dac_wave_volts_to_code(1.65)==DAQ_DAC_CODE_HI&&daq_dac_wave_volts_to_code(0.825)==1024&&daq_dac_volts_to_code(0.825f)==1024);
   /* Sine at 10 Hz: 256 samples x 10 Hz = 2560 S/s, exactly 62500 counts of 160 MHz. */
-  daq_dac_command_t k=cmd(0,1,DAQ_DAC_WAVE_SINE,0.5f,1.0f,10.0f);
+  daq_dac_command_t k=cmd(0,1,DAQ_DAC_WAVE_SINE,0.25f,0.5f,10.0f);
   daq_dac_clamp(&k,&c); assert(daq_dac_plan(&c,160000000U,&p,t,NULL)==0);
   assert(p.samples==256);
-  assert(near(v(t[0]),1.0f,LSB)&&near(v(t[64]),1.5f,LSB)&&near(v(t[128]),1.0f,LSB)&&near(v(t[192]),0.5f,LSB));
-  for(unsigned i=0;i<256;i++) assert(near(v(t[i]),1.0f+0.5f*sinf(6.2831853f*i/256.0f),LSB));
+  assert(near(v(t[0]),0.5f,LSB)&&near(v(t[64]),0.75f,LSB)&&near(v(t[128]),0.5f,LSB)&&near(v(t[192]),0.25f,LSB));
+  for(unsigned i=0;i<256;i++) assert(near(v(t[i]),0.5f+0.25f*sinf(6.2831853f*i/256.0f),LSB));
   assert((p.psc+1u)*(p.arr+1u)==62500u&&p.actual_frequency_hz==10.0f&&p.table_crc==daq_dac_wave_crc32(t,256));
   /* Square: first half high at the default 50 % duty. */
   k.waveform=DAQ_DAC_WAVE_SQUARE; k.duty_q16=32768; daq_dac_clamp(&k,&c); assert(!daq_dac_plan(&c,160000000U,&p,t,NULL));
-  for(unsigned i=0;i<256;i++) assert(near(v(t[i]),i<128?1.5f:0.5f,LSB));
+  for(unsigned i=0;i<256;i++) assert(near(v(t[i]),i<128?0.75f:0.25f,LSB));
   /* Triangle: minimum at 0, maximum at half period, linear in between. */
   k.waveform=DAQ_DAC_WAVE_TRIANGLE; daq_dac_clamp(&k,&c); assert(!daq_dac_plan(&c,160000000U,&p,t,NULL));
-  assert(near(v(t[0]),0.5f,LSB)&&near(v(t[128]),1.5f,LSB)&&near(v(t[64]),1.0f,LSB)&&near(v(t[192]),1.0f,LSB));
+  assert(near(v(t[0]),0.25f,LSB)&&near(v(t[128]),0.75f,LSB)&&near(v(t[64]),0.5f,LSB)&&near(v(t[192]),0.5f,LSB));
   /* Staircase: steps from offset-amp to offset+amp, one sample per dwell. */
   k.waveform=DAQ_DAC_WAVE_STAIRCASE; k.steps=5; k.dwell_ms=250; daq_dac_clamp(&k,&c);
   assert(!daq_dac_plan(&c,160000000U,&p,t,NULL)&&p.samples==5);
-  for(unsigned i=0;i<5;i++) assert(near(v(t[i]),0.5f+0.25f*i,LSB));
+  for(unsigned i=0;i<5;i++) assert(near(v(t[i]),0.25f+0.125f*i,LSB));
   assert(p.actual_dwell_ms==250&&p.actual_frequency_hz==0.0f&&near(p.update_hz,4.0f,1e-4f));
   /* DC: one sample, no timer. */
-  k.waveform=DAQ_DAC_WAVE_DC; k.offset_v=1.0f; daq_dac_clamp(&k,&c);
-  assert(!daq_dac_plan(&c,160000000U,&p,t,NULL)&&p.samples==1&&near(v(t[0]),1.0f,LSB)&&p.update_hz==0);
+  k.waveform=DAQ_DAC_WAVE_DC; k.offset_v=0.5f; daq_dac_clamp(&k,&c);
+  assert(!daq_dac_plan(&c,160000000U,&p,t,NULL)&&p.samples==1&&near(v(t[0]),0.5f,LSB)&&p.update_hz==0);
   /* Range ends: slowest and fastest periodic and the longest dwell fit 16-bit PSC/ARR. */
   float fs[]={0.01f,0.37f,1.0f,123.4f,1000.0f,7777.0f,10000.0f};
-  for(unsigned i=0;i<7;i++){k=cmd(1,1,DAQ_DAC_WAVE_SINE,0.5f,1.5f,fs[i]);daq_dac_clamp(&k,&c);
+  for(unsigned i=0;i<7;i++){k=cmd(1,1,DAQ_DAC_WAVE_SINE,0.25f,0.75f,fs[i]);daq_dac_clamp(&k,&c);
     assert(!daq_dac_plan(&c,160000000U,&p,t,NULL));assert(fabsf(p.actual_frequency_hz-fs[i])<=fs[i]*1e-4f);
     assert(p.update_hz<=200000.0f&&p.samples>=16&&p.samples<=256&&p.samples%2==0);}
-  k=cmd(1,1,DAQ_DAC_WAVE_STAIRCASE,0.5f,1.5f,0);k.steps=256;k.dwell_ms=20000;daq_dac_clamp(&k,&c);
+  k=cmd(1,1,DAQ_DAC_WAVE_STAIRCASE,0.25f,0.75f,0);k.steps=256;k.dwell_ms=20000;daq_dac_clamp(&k,&c);
   assert(!daq_dac_plan(&c,160000000U,&p,t,NULL)&&p.samples==256&&p.actual_dwell_ms==20000);
   puts("ok");return 0;}''', [ROOT / 'Core/Inc'], [ROOT / 'Core/Src/daq_dac_control.c', ROOT / 'Core/Src/daq_dac_wave.c'])
 
@@ -86,21 +88,21 @@ int main(void){
         run_c(self, CONTROL + r'''
 int main(void){
   daq_dac_config_t c; daq_dac_command_t k;
-  k=cmd(0,1,DAQ_DAC_WAVE_DC,0,1.0f,0); assert(daq_dac_clamp(&k,&c)==0&&c.offset_v==1.0f&&c.amplitude_v==0&&c.lease_ms==2000);
+  k=cmd(0,1,DAQ_DAC_WAVE_DC,0,0.5f,0); assert(daq_dac_clamp(&k,&c)==0&&c.offset_v==0.5f&&c.amplitude_v==0&&c.lease_ms==2000);
   /* Second layer only (daq_dac_check_range refuses these first). */
   k.offset_v=-2; assert(daq_dac_clamp(&k,&c)==DAQ_DAC_CLAMP_OFFSET&&c.offset_v==(float)DAQ_DAC_MIN_V);
   k.offset_v=5; assert(daq_dac_clamp(&k,&c)==DAQ_DAC_CLAMP_OFFSET&&c.offset_v==(float)DAQ_DAC_MAX_V);
-  /* Amplitude limited by the nearer rail; negative is zero. */
-  k=cmd(0,1,DAQ_DAC_WAVE_SINE,2.0f,1.0f,1.0f); assert(daq_dac_clamp(&k,&c)==DAQ_DAC_CLAMP_AMPLITUDE&&near(c.amplitude_v,0.9f,1e-6f));
-  k.offset_v=1.9f; daq_dac_clamp(&k,&c); assert(near(c.amplitude_v,0.1f,1e-6f));
+  /* Amplitude limited by the nearer edge of the 0.05-1.00 V pin window; negative is zero. */
+  k=cmd(0,1,DAQ_DAC_WAVE_SINE,2.0f,0.5f,1.0f); assert(daq_dac_clamp(&k,&c)==DAQ_DAC_CLAMP_AMPLITUDE&&near(c.amplitude_v,0.45f,1e-6f));
+  k.offset_v=0.95f; daq_dac_clamp(&k,&c); assert(near(c.amplitude_v,0.05f,1e-6f));
   k.amplitude_v=-1; assert(daq_dac_clamp(&k,&c)==DAQ_DAC_CLAMP_AMPLITUDE&&c.amplitude_v==0);
   k=cmd(0,1,DAQ_DAC_WAVE_SQUARE,2.0f,9.0f,1.0f); assert(daq_dac_clamp(&k,&c)==(DAQ_DAC_CLAMP_OFFSET|DAQ_DAC_CLAMP_AMPLITUDE)&&c.amplitude_v==0);
   /* The output never leaves [min,max] for any wave. */
   for(int w=1;w<DAQ_DAC_WAVE_ARBITRARY;w++){k=cmd(0,1,w,5.0f,1.7f,5.0f);daq_dac_clamp(&k,&c);
     assert(c.offset_v-c.amplitude_v>=(float)DAQ_DAC_MIN_V-1e-6f&&c.offset_v+c.amplitude_v<=(float)DAQ_DAC_MAX_V+1e-6f);}
-  k=cmd(0,1,DAQ_DAC_WAVE_TRIANGLE,0.1f,1.0f,0.0f); assert(daq_dac_clamp(&k,&c)==DAQ_DAC_CLAMP_FREQUENCY&&c.frequency_hz==(float)DAQ_DAC_FREQ_MIN_HZ);
+  k=cmd(0,1,DAQ_DAC_WAVE_TRIANGLE,0.05f,0.5f,0.0f); assert(daq_dac_clamp(&k,&c)==DAQ_DAC_CLAMP_FREQUENCY&&c.frequency_hz==(float)DAQ_DAC_FREQ_MIN_HZ);
   k.frequency_hz=1e6f; assert(daq_dac_clamp(&k,&c)==DAQ_DAC_CLAMP_FREQUENCY&&c.frequency_hz==(float)DAQ_DAC_FREQ_MAX_HZ);
-  k=cmd(0,1,DAQ_DAC_WAVE_STAIRCASE,0.1f,1.0f,0); k.steps=1; k.dwell_ms=1;
+  k=cmd(0,1,DAQ_DAC_WAVE_STAIRCASE,0.05f,0.5f,0); k.steps=1; k.dwell_ms=1;
   assert(daq_dac_clamp(&k,&c)==(DAQ_DAC_CLAMP_STEPS|DAQ_DAC_CLAMP_DWELL)&&c.steps==2&&c.dwell_ms==DAQ_DAC_DWELL_MIN_MS);
   k.steps=500; k.dwell_ms=99999; daq_dac_clamp(&k,&c); assert(c.steps==DAQ_DAC_STEPS_MAX&&c.dwell_ms==DAQ_DAC_DWELL_MAX_MS);
   k.lease_ms=0; daq_dac_clamp(&k,&c); assert(c.lease_ms==DAQ_DAC_LEASE_DEFAULT_MS);
@@ -114,7 +116,7 @@ class StateMachineTests(unittest.TestCase):
         run_c(self, CONTROL + r'''
 static uint8_t a[2];
 static daq_dac_ctrl_t s;
-static void start(uint8_t ch,uint32_t now){daq_dac_command_t k=cmd(ch,1,DAQ_DAC_WAVE_SINE,0.5f,1.5f,1.0f);
+static void start(uint8_t ch,uint32_t now){daq_dac_command_t k=cmd(ch,1,DAQ_DAC_WAVE_SINE,0.25f,0.75f,1.0f);
   assert(daq_dac_ctrl_command(&s,&k,NULL,true,1,now,a)==DAQ_DAC_RESULT_OK&&a[ch]==DAQ_DAC_ACTION_START);
   daq_dac_plan_t p={.actual_frequency_hz=1.0f};daq_dac_ctrl_started(&s,ch,&p,true);}
 int main(void){
@@ -141,7 +143,7 @@ int main(void){
    assert(daq_dac_ctrl_command(&s,&k,NULL,true,0,0,a)==0&&a[1]==DAQ_DAC_ACTION_START&&a[0]==0&&s.ch[1].active);}
   start(0,0); assert(daq_dac_ctrl_active_mask(&s)==3);
   /* Identical keepalive: no restart, lease extended past the original deadline. */
-  {daq_dac_command_t k=cmd(0,1,DAQ_DAC_WAVE_SINE,0.5f,1.5f,1.0f);
+  {daq_dac_command_t k=cmd(0,1,DAQ_DAC_WAVE_SINE,0.25f,0.75f,1.0f);
    assert(daq_dac_ctrl_command(&s,&k,NULL,true,1,1500,a)==0&&a[0]==0);
    daq_dac_ctrl_tick(&s,true,1,3000,a); assert(s.ch[0].active&&a[0]==0);
    /* A changed request restarts. */
@@ -174,12 +176,12 @@ int main(void){
   {daq_dac_command_t k=cmd(0,1,DAQ_DAC_WAVE_DC,0,1,0);daq_dac_ctrl_command(&s,&k,NULL,true,1,0,a);
    daq_dac_ctrl_started(&s,0,NULL,false);assert(!s.ch[0].active&&s.ch[0].off_reason==DAQ_DAC_OFF_HARDWARE&&s.ch[0].last_result==DAQ_DAC_RESULT_HARDWARE_ERROR);}
   /* Status: applied clamped values, actual frequency, sequence, readings. */
-  {daq_dac_command_t k=cmd(1,1,DAQ_DAC_WAVE_STAIRCASE,0.5f,1.5f,0);k.sequence=0xABCDEF01u;k.steps=400;
+  {daq_dac_command_t k=cmd(1,1,DAQ_DAC_WAVE_STAIRCASE,0.25f,0.75f,0);k.sequence=0xABCDEF01u;k.steps=400;
    daq_dac_ctrl_command(&s,&k,NULL,true,1,0,a);daq_dac_plan_t p={.actual_dwell_ms=501};daq_dac_ctrl_started(&s,1,&p,true);
    (void)daq_dac_take_changes(&s);
    out[1]=1.9f;rb[1]=1.89f;daq_dac_status_encode(&s,NULL,1,0,1,77,out,rb,st);const uint8_t*q=st+8+52;
    assert(q[0]==1&&q[1]==DAQ_DAC_WAVE_STAIRCASE&&q[2]==0&&q[3]==DAQ_DAC_CLAMP_STEPS);
-   assert((q[6]|(q[7]<<8))==256&&rdf(q+8)==0.5f&&rdf(q+12)==1.5f&&rd32(q+20)==501&&rd32(q+24)==0xABCDEF01u);
+   assert((q[6]|(q[7]<<8))==256&&rdf(q+8)==0.25f&&rdf(q+12)==0.75f&&rd32(q+20)==501&&rd32(q+24)==0xABCDEF01u);
    assert(rdf(q+28)==1.9f&&rdf(q+32)==1.89f);}
   /* Changes are reported once. */
   start(0,0); assert(daq_dac_take_changes(&s)&1); assert(daq_dac_take_changes(&s)==0);
@@ -372,20 +374,20 @@ int main(void){
   tick(); assert(statuses==1&&last_status[8]==0&&last_status[60]==0&&g_daq_dac_active_mask==0);
   daq_dac_sample_t s; assert(daq_dac_sample(&s,1)==TX_SUCCESS&&isnan(s.analog_outputs_v[0])&&isnan(s.analog_outputs_v[1]));
   /* Sine on channel 0: TIM7 trigger, self-linked circular DMA into DHR12R1. */
-  send(0,1,DAQ_DAC_WAVE_SINE,0.5f,1.5f,10.0f,1); tick();
+  send(0,1,DAQ_DAC_WAVE_SINE,0.25f,0.75f,10.0f,1); tick();
   assert(on(0)&&dma_on(0)&&tim_on(0)&&!on(1)&&config_trigger[0]==DAC_TRIGGER_T7_TRGO&&g_daq_dac_active_mask==1);
   assert(mock_dma[0].CDAR==(uint32_t)(uintptr_t)&mock_dac.DHR12R1&&mock_dma[0].CBR1==256*2&&mock_dma[0].CTR2==(2u|DMA_CTR2_DREQ));
   assert((mock_dma[0].CLLR&(DMA_CLLR_ULL|DMA_CLLR_USA|DMA_CLLR_UB1))==(DMA_CLLR_ULL|DMA_CLLR_USA|DMA_CLLR_UB1));
   assert((mock_dac.CR&DAC_CR_DMAEN1)&&(mock_tim[0].PSC+1)*(mock_tim[0].ARR+1)==62500u&&(mock_tim[0].CR1&TIM_CR1_ARPE)&&mock_dma[0].CTR1==(DMA_CTR1_SINC|(1u<<DMA_CTR1_SDW_LOG2_Pos)|(2u<<DMA_CTR1_DDW_LOG2_Pos)));
   assert(last_status[8]==1&&last_status[9]==DAQ_DAC_WAVE_SINE&&rows>=10);
-  assert(daq_dac_sample(&s,1)==TX_SUCCESS&&fabsf(s.analog_outputs_v[0]-1.5f)<0.002f);
+  assert(daq_dac_sample(&s,1)==TX_SUCCESS&&fabsf(s.analog_outputs_v[0]-0.75f)<0.002f);
   /* Active status every 200 ms carries the ADC4 internal readback. */
   {unsigned before=statuses;for(int i=0;i<4;i++)tick();assert(statuses==before+1);
    float rb;memcpy(&rb,last_status+8+32,4);assert(rb==1.01f);}
   /* Identical keepalive does not restart the waveform. */
-  unsigned starts=start_calls; send(0,1,DAQ_DAC_WAVE_SINE,0.5f,1.5f,10.0f,1); tick(); assert(start_calls==starts&&on(0));
+  unsigned starts=start_calls; send(0,1,DAQ_DAC_WAVE_SINE,0.25f,0.75f,10.0f,1); tick(); assert(start_calls==starts&&on(0));
   /* DC on channel 1 without a timer. */
-  send(1,1,DAQ_DAC_WAVE_DC,0,1.0f,0,2); tick();
+  send(1,1,DAQ_DAC_WAVE_DC,0,0.5f,0,2); tick();
   assert(on(1)&&!dma_on(1)&&!tim_on(1)&&config_trigger[1]==DAC_TRIGGER_NONE&&g_daq_dac_active_mask==3);
   /* Lease expiry (no keepalive) turns both off. */
   for(int i=0;i<25;i++)tick();
@@ -398,14 +400,14 @@ int main(void){
    * service runs; Startup <-> Idle does not. */
   const uint8_t bad[]={2,6,7,13,15,16,3,9};
   for(unsigned i=0;i<sizeof bad;i++){
-    state=1; send(0,1,DAQ_DAC_WAVE_SQUARE,0.3f,1.0f,1,10+i); send(1,1,DAQ_DAC_WAVE_DC,0,2,0,20+i); tick(); assert(on(0)&&on(1));
+    state=1; send(0,1,DAQ_DAC_WAVE_SQUARE,0.15f,0.5f,1,10+i); send(1,1,DAQ_DAC_WAVE_DC,0,1,0,20+i); tick(); assert(on(0)&&on(1));
     uint8_t v=0; SedsPacketView p=fstate(&v); assert(flight_state_cache_apply_network_update(&p)==SEDS_OK); assert(on(0));
     v=bad[i]; p=fstate(&v); assert(flight_state_cache_apply_network_update(&p)==SEDS_OK); all_off();
     state=bad[i]; tick(); all_off(); assert(last_status[8+4]==DAQ_DAC_OFF_FLIGHT_STATE&&g_daq_dac_active_mask==0);}
   /* Polling backstop alone (no hook) also stops it. */
   state=1; send(0,1,DAQ_DAC_WAVE_DC,0,1,0,40); tick(); assert(on(0)); state=7; tick(); all_off(); assert(last_status[8+4]==DAQ_DAC_OFF_FLIGHT_STATE);
   /* Abort: immediate, and requests queued before it never start. */
-  state=1; send(0,1,DAQ_DAC_WAVE_TRIANGLE,0.3f,1,1,50); tick(); assert(on(0));
+  state=1; send(0,1,DAQ_DAC_WAVE_TRIANGLE,0.15f,0.5f,1,50); tick(); assert(on(0));
   send(1,1,DAQ_DAC_WAVE_DC,0,1,0,51); daq_dac_emergency_off(DAQ_DAC_OFF_ABORT); all_off(); tick(); all_off();
   assert(last_status[8+4]==DAQ_DAC_OFF_ABORT&&g_daq_dac_active_mask==0);
   /* Commanded off per channel and all-off. */
@@ -413,7 +415,7 @@ int main(void){
   send(0,0,0,0,0,0,62); tick(); assert(!on(0)&&on(1)&&last_status[8+4]==DAQ_DAC_OFF_COMMANDED);
   send(0xFF,0,0,0,0,0,63); tick(); all_off();
   /* A hardware start failure is reported, never left half-on. */
-  fail_start=1; send(0,1,DAQ_DAC_WAVE_SINE,0.3f,1,1,70); tick(); all_off(); fail_start=0;
+  fail_start=1; send(0,1,DAQ_DAC_WAVE_SINE,0.15f,0.5f,1,70); tick(); all_off(); fail_start=0;
   assert(last_status[8+2]==DAQ_DAC_RESULT_HARDWARE_ERROR&&last_status[8+4]==DAQ_DAC_OFF_HARDWARE);
   /* Malformed payloads are counted and ignored. */
   uint8_t junk[47]={2}; daq_dac_submit_command(junk,47); tick(); all_off(); assert(g_daq_dac_malformed==1);

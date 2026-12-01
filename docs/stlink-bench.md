@@ -2,7 +2,7 @@
 
 `tools/daq_bench` operates the DAQ with only an ST-Link plugged in, for example
 on the bench with no CAN network. It reads every ADC channel and sets the DAC
-(DC levels within the 0.10–2.00 V limit). The firmware side is
+(DC levels within the 0.10–2.00 V limit at the P10 connector). The firmware side is
 `Core/Src/daq_bench_link.c` (UART glue) and `Core/Src/daq_bench_proto.c`
 (framing and request handling, host-tested).
 
@@ -74,8 +74,10 @@ The network (GroundStation over SEDSnet) always has priority:
 - Each bench output has a lease (1–10 s, default 3 s): the host repeats its
   SET_DAC while the output should stay on. A host that crashes or is
   unplugged leaves the output off within the lease.
-- The bench sets DC levels only. Every request is range-checked: outside
-  0.10–2.00 V it is refused with result 7 (`OUT_OF_RANGE`) and the output is
+- The bench sets DC levels only, in **P10 connector volts**; the board
+  divides by its output gain (`DAQ_DAC_OUTPUT_GAIN`, default 2) for the pin.
+  Every request is range-checked: outside 0.10–2.00 V at the connector it
+  is refused with result 7 (`OUT_OF_RANGE`) and the output is
   unchanged. The write-level guard in `daq_dac.c` clamps to the same limit
   using the measured VDDA as a last resort.
 
@@ -83,7 +85,10 @@ Builds without telemetry or without the CAN transport report
 `dac_control = 0` and answer every SET_DAC with result `0xF0`
 (unavailable); reading channels still works.
 
-## Protocol, version 1
+## Protocol, version 2
+
+Version 2 made every DAC level connector volts and added the output gain
+to INFO; a version-1 host (whose levels were pin volts) gets ERROR 1.
 
 All integers little endian; `f32` is IEEE-754 binary32.
 
@@ -93,7 +98,7 @@ All integers little endian; `f32` is IEEE-754 binary32.
 |---|---|---|
 | 0 | 1 | `0xA5` |
 | 1 | 1 | `0x5A` |
-| 2 | 1 | protocol version (1) |
+| 2 | 1 | protocol version (2) |
 | 3 | 1 | type |
 | 4 | 1 | sequence: chosen by the host, echoed in the reply |
 | 5 | 2 | payload length `n` (0–320) |
@@ -119,15 +124,15 @@ Error codes: 1 version mismatch (the frame's version byte is not the board's;
 the board's version is in the third byte), 2 unknown type, 3 bad length,
 4 bad value (channel, enable flag, non-finite level, request id 0, stream
 rate above 20), 5 busy (a SET_DAC is still being applied). The board always
-frames its replies with its own version (so a version-2 request gets a
-version-1 ERROR 1); a host must check the version byte of every frame it
+frames its replies with its own version (so a version-1 request gets a
+version-2 ERROR 1); a host must check the version byte of every frame it
 receives and refuse to continue on a mismatch.
 
 Requests are answered in order. A STREAM stays active until STREAM 0 or the
 session ends. SAMPLE frames for a stream are paced by the board; if the link
 is busy a sample is skipped, never queued.
 
-### INFO (32 bytes)
+### INFO (44 bytes)
 
 | Offset | Type | Field |
 |---|---|---|
@@ -135,11 +140,11 @@ is busy a sample is skipped, never queued.
 | 1 | u8 | board kind (1 = DAQ) |
 | 2 | u8 | DAC channels (2) |
 | 3 | u8 | MCP3564R channels in SAMPLE (9) |
-| 4 | f32 | DAC minimum, pin volts (0.10) |
-| 8 | f32 | DAC maximum, pin volts (2.00) |
+| 4 | f32 | DAC minimum, P10 connector volts (0.10) |
+| 8 | f32 | DAC maximum, P10 connector volts (2.00) |
 | 12 | f32 | DAC nominal reference (3.3) |
-| 16 | u16 | lowest DAC code (125) |
-| 18 | u16 | highest DAC code (2481) |
+| 16 | u16 | lowest DAC code (63 at gain 2) |
+| 18 | u16 | highest DAC code (1240 at gain 2) |
 | 20 | u16 | lease minimum ms (1000) |
 | 22 | u16 | lease maximum ms (10000) |
 | 24 | u16 | lease default ms (3000) |
@@ -147,8 +152,13 @@ is busy a sample is skipped, never queued.
 | 28 | u8 | flags: bit 0 = this build can drive the DAC from the bench |
 | 29 | u8 | analog values in SAMPLE (17) |
 | 30 | u16 | maximum payload (320) |
+| 32 | f32 | output gain: connector volts per DAC-pin volt (2, the build's `DAQ_DAC_OUTPUT_GAIN`) |
+| 36 | f32 | DAC minimum, pin volts (connector minimum / gain: 0.05) |
+| 40 | f32 | DAC maximum, pin volts (connector maximum / gain: 1.00) |
 
 Hosts take the DAC limits from INFO; they are the board's own constants.
+Check the gain against the hardware: a board built with gain 1 but fitted
+with the x2 U19 rework puts twice the requested level on P10.
 
 ### STATUS (80 bytes)
 
@@ -172,7 +182,7 @@ Hosts take the DAC limits from INFO; they are the board's own constants.
 | +2 | u8 | off reason (0 none, 1 commanded, 2 flight state, 3 abort, 4 lease, 5 hardware, 6 network) |
 | +3 | u8 | result of the last bench request |
 | +4 | u32 | request id of the last bench request |
-| +8 | f32 | applied level, pin volts (NaN when off) |
+| +8 | f32 | applied level, P10 connector volts (NaN when off) |
 | +12 | f32 | DAC data register, pin volts (NaN when off) |
 | +16 | f32 | ADC4 readback of the output, volts (NaN when off) |
 | +20 | u16 | DC code (0 when off or periodic) |
@@ -222,7 +232,7 @@ SET_DAC:
 | 0 | u8 | channel (0 = OUT1/PA4, 1 = OUT2/PA5) |
 | 1 | u8 | enable (1 = drive the level, 0 = off) |
 | 2 | u16 | lease ms (0 = default 3000; clamped to 1000..10000) |
-| 4 | f32 | level, DAC-pin volts |
+| 4 | f32 | level, P10 connector volts |
 | 8 | u32 | request id, nonzero, new for each request the host makes |
 
 DAC_RESULT:
@@ -233,15 +243,15 @@ DAC_RESULT:
 | 1 | u8 | result |
 | 2 | u8 | enable, as requested |
 | 3 | u8 | reserved |
-| 4 | f32 | requested level |
-| 8 | f32 | applied level: the code's nominal volts, NaN unless the bench now drives it |
+| 4 | f32 | requested level, connector volts |
+| 8 | f32 | applied level: the code's nominal volts x gain (connector), NaN unless the bench now drives it |
 | 12 | u32 | request id |
 | 16 | u16 | DC code now played (0 unless the bench drives it) |
 | 18 | u16 | reserved |
 
 Results: 0 OK, 1 refused (flight state), 2 refused (unknown state; not used
 by the bench gate), 3 bad request, 4 hardware error,
-7 out of range (outside 0.10–2.00 V; nothing changed), 8 refused (network
+7 out of range (outside 0.10–2.00 V at the connector; nothing changed), 8 refused (network
 up, or the station drives that channel), 0xF0 DAC control not built,
 0xF1 the DAC service did not answer within 500 ms. Out-of-range requests are
 refused by the board before they are queued; the host tool also refuses

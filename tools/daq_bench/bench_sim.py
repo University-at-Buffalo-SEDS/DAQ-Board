@@ -38,8 +38,10 @@ MCP_LAYOUT = (
 MCP_VREF = 2.2  # The current board's reference (nominal 2.4 V).
 
 
-def dac_code(volts: float, info: P.Info) -> int:
-    code = math.floor(volts * 4095.0 / info.dac_vref_nominal_v + 0.5)
+def dac_code(connector_v: float, info: P.Info) -> int:
+    """Code for a connector level: pin = connector / gain (as the board does)."""
+    pin = P.f32(P.f32(connector_v) / info.dac_gain)
+    code = math.floor(pin * 4095.0 / info.dac_vref_nominal_v + 0.5)
     return max(info.dac_code_lo, min(info.dac_code_hi, code))
 
 
@@ -56,7 +58,11 @@ class _Dac:
         self.refreshed_ms = 0
 
     def output_v(self, info: P.Info) -> float:
+        """Data register, pin volts."""
         return self.code * info.dac_vref_nominal_v / 4095.0 if self.active else math.nan
+
+    def connector_v(self, info: P.Info) -> float:
+        return self.output_v(info) * info.dac_gain
 
 
 class SimBoard:
@@ -203,7 +209,7 @@ class SimBoard:
             if r.enable:
                 lo = self.info.dac_min_v - P.LIMIT_TOLERANCE_V
                 hi = self.info.dac_max_v + P.LIMIT_TOLERANCE_V
-                if not lo <= r.volts <= hi:
+                if not lo <= P.f32(r.volts / self.info.dac_gain) * self.info.dac_gain <= hi:
                     return self._result(f.seq, r, P.RESULT_OUT_OF_RANGE)
             if self.dac_service_ms:
                 self.pending = (f.seq, r, now_ms)
@@ -238,7 +244,7 @@ class SimBoard:
         d.code = dac_code(r.volts, self.info)
         d.lease_ms, d.refreshed_ms = lease, now_ms
         d.bench_result, d.bench_request_id = P.RESULT_OK, r.request_id
-        return self._result(seq, r, P.RESULT_OK, P.f32(d.output_v(self.info)), d.code)
+        return self._result(seq, r, P.RESULT_OK, P.f32(d.connector_v(self.info)), d.code)
 
     def _readback(self, c: int) -> float:
         out = self.dac[c].output_v(self.info)
@@ -252,8 +258,8 @@ class SimBoard:
                                     d.bench_request_id, d.setpoint if d.active else None,
                                     d.output_v(self.info) if d.active else None,
                                     self._readback(c) if d.active else None, d.code))
-        lo = max(self.info.dac_code_lo, math.ceil(self.info.dac_min_v * 4095 / vdda))
-        hi = min(self.info.dac_code_hi, math.floor(self.info.dac_max_v * 4095 / vdda))
+        lo = max(self.info.dac_code_lo, math.ceil(self.info.dac_pin_min_v * 4095 / vdda))
+        hi = min(self.info.dac_code_hi, math.floor(self.info.dac_pin_max_v * 4095 / vdda))
         return P.Status(self._uptime(now_ms), self.network_up, self.flight_state is not None,
                         0xFF if self.flight_state is None else self.flight_state, self.bench_gate(),
                         vdda, lo, hi, 0, self.decoder.frames_ok, self.decoder.frames_bad, dacs)
@@ -295,8 +301,8 @@ class SimBoard:
         rb = [self._readback(c) for c in range(2)]
         analog = []
         for i in range(8):
-            if i == 0:  # A loopback jumper OUT1 -> SAR_IN1 (simulated).
-                analog.append(rb[0] if math.isfinite(rb[0]) else abs(g(0, 0.002)))
+            if i == 0:  # A loopback jumper P10 OUT1 -> SAR_IN1 (simulated): connector volts.
+                analog.append(rb[0] * self.info.dac_gain if math.isfinite(rb[0]) else abs(g(0, 0.002)))
             else:
                 analog.append(0.05 * i + g(0, 0.002))
         isense_v = [0.412 + g(0, 0.003), 0.205 + g(0, 0.003)]

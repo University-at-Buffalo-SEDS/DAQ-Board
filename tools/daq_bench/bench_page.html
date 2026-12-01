@@ -108,7 +108,7 @@ function levelError(v) {
   const L = limits();
   if (!L) return "No limits from the board yet";
   if (!Number.isFinite(v)) return "Not a number";
-  if (v < L.lo - 1e-6 || v > L.hi + 1e-6) return `${v} V is outside the board's limit ${L.lo.toFixed(2)}–${L.hi.toFixed(2)} V; not sent`;
+  if (v < L.lo - 1e-6 || v > L.hi + 1e-6) return `${v} V is outside the board's limit ${L.lo.toFixed(2)}–${L.hi.toFixed(2)} V at the P10 connector; not sent`;
   return null;
 }
 
@@ -129,7 +129,7 @@ function buildDacs() {
     div.innerHTML = `<h3>OUT${c + 1} <span class="small">${c ? "PA5" : "PA4"}</span> <span id="act${c}" class="flag"></span></h3>
       <div class="kv" id="kv${c}"></div>
       <div class="ctl">
-        <input type="number" id="num${c}" step="0.001" min="${L.lo}" max="${L.hi}" value="${(Math.round((L.lo + L.hi) / 2 * 100) / 100).toFixed(2)}"> V
+        <input type="number" id="num${c}" step="0.001" min="${L.lo}" max="${L.hi}" value="${(Math.round((L.lo + L.hi) / 2 * 100) / 100).toFixed(2)}"> V at P10
         <input type="range" id="sl${c}" step="0.001" min="${L.lo}" max="${L.hi}">
       </div>
       <div class="ctl">
@@ -212,13 +212,13 @@ function renderState() {
       $("act" + c).className = "flag " + (d.active ? (d.owner === 1 ? "ok" : "warn") : "");
       $("kv" + c).innerHTML = [
         ["owner", d.active ? d.owner_name : "-"], ["off reason", d.active ? "-" : d.off_reason_name],
-        ["setpoint", fmt(d.setpoint_v) + " V"], ["output", fmt(d.output_v) + " V"],
-        ["readback", fmt(d.readback_v) + " V"], ["code", d.code || "-"],
+        ["setpoint (P10)", fmt(d.setpoint_v) + " V"], ["data reg (pin)", fmt(d.output_v) + " V"],
+        ["readback (pin)", fmt(d.readback_v) + " V"], ["code", d.code || "-"],
         ["last bench", (s.result_names[String(d.bench_result)] || d.bench_result) + (d.bench_request_id ? ` (#${d.bench_request_id})` : "")],
         ["keepalive", hold ? `${fmt(hold.volts, 3)} V, ${hold.sent} sent, lease ${hold.lease_ms} ms` : "none"],
       ].map(([k, v]) => `<span>${k}</span><span>${esc(v)}</span>`).join("");
     }
-    if (info) $("lim" + c).textContent = `Board limits (INFO): ${info.dac_min_v.toFixed(2)}–${info.dac_max_v.toFixed(2)} V DC, lease ${info.lease_min_ms / 1000}–${info.lease_max_ms / 1000} s (default ${info.lease_default_ms / 1000} s)`;
+    if (info) $("lim" + c).textContent = `Board limits (INFO): ${info.dac_min_v.toFixed(2)}–${info.dac_max_v.toFixed(2)} V DC at the P10 connector, output gain ×${info.dac_gain} (pin ${info.dac_pin_min_v.toFixed(3)}–${info.dac_pin_max_v.toFixed(3)} V), lease ${info.lease_min_ms / 1000}–${info.lease_max_ms / 1000} s (default ${info.lease_default_ms / 1000} s)`;
     $("set" + c).disabled = !gateOk;
     $("set" + c).title = gateOk ? "" : "Bench DAC locked; see the banner above";
     const m = s.messages[String(c)];

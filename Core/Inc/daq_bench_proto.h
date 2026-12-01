@@ -20,7 +20,8 @@ extern "C" {
 
 #define DAQ_BENCH_SYNC0 0xA5U
 #define DAQ_BENCH_SYNC1 0x5AU
-#define DAQ_BENCH_VERSION 1U
+/* 2: DAC levels are P10 connector volts and INFO reports the output gain. */
+#define DAQ_BENCH_VERSION 2U
 #define DAQ_BENCH_HEADER_BYTES 7U
 #define DAQ_BENCH_CRC_BYTES 4U
 #define DAQ_BENCH_PAYLOAD_MAX 320U
@@ -92,7 +93,11 @@ typedef struct {
 } daq_bench_sample_t;
 
 typedef struct {
-  float dac_min_v, dac_max_v, dac_vref_nominal_v;
+  /* Output limit at the P10 connector, and the same window at the DAC pin
+   * (connector / gain). Every bench level is in connector volts. */
+  float dac_connector_min_v, dac_connector_max_v, dac_vref_nominal_v;
+  float dac_gain; /* Connector volts per DAC-pin volt (DAQ_DAC_OUTPUT_GAIN). */
+  float dac_pin_min_v, dac_pin_max_v;
   uint16_t dac_code_lo, dac_code_hi;
   uint16_t lease_min_ms, lease_max_ms, lease_default_ms;
   uint8_t dac_control; /* 1 when this build can drive the DAC from the bench. */
@@ -111,12 +116,13 @@ typedef struct {
   struct {
     uint8_t active, owner, off_reason, bench_result;
     uint32_t bench_sequence;
-    float setpoint_v, output_v, readback_v;
+    float setpoint_v;            /* Connector volts. */
+    float output_v, readback_v;  /* Pin volts. */
     uint16_t code;
   } dac[2];
 } daq_bench_status_t;
 
-#define DAQ_BENCH_INFO_BYTES 32U
+#define DAQ_BENCH_INFO_BYTES 44U
 #define DAQ_BENCH_STATUS_BYTES (32U + 2U * 24U)
 #define DAQ_BENCH_SAMPLE_BYTES (16U + 1U + DAQ_BENCH_MCP_CHANNELS * 22U + 1U + 4U * DAQ_BENCH_ANALOG_VALUES + 1U + 16U)
 #define DAQ_BENCH_SET_DAC_BYTES 12U
@@ -169,7 +175,7 @@ typedef struct {
   uint8_t channel;
   uint8_t enable;
   uint16_t lease_ms;
-  float volts;
+  float volts;          /* P10 connector volts. */
   uint32_t request_id;
 } daq_bench_set_dac_t;
 
