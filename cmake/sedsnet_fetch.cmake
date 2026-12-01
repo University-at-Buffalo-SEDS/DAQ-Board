@@ -6,8 +6,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
              "${CMAKE_SOURCE_DIR}/third_party/embedded-crc32fast/Cargo.toml"
              "${CMAKE_SOURCE_DIR}/third_party/embedded-crc32fast/src/lib.rs")
 
-set(SEDSNET_FORCE_RELEASE ON CACHE BOOL
-    "Build SEDSNet in release mode for embedded firmware" FORCE)
+include("${CMAKE_CURRENT_LIST_DIR}/sedsnet_profile.cmake")
 set(SEDSNET_EMBEDDED_BUILD ON CACHE BOOL "Build SEDSNet for an embedded target" FORCE)
 # The U585 has room to optimize the router for throughput instead of code size.
 set(SEDSNET_ENV_CARGO_PROFILE_RELEASE_EMBEDDED_OPT_LEVEL "3" CACHE STRING "" FORCE)
