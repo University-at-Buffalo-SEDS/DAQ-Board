@@ -17,7 +17,7 @@ endforeach()
 FetchContent_Declare(
     sedslaunchcore
     GIT_REPOSITORY https://github.com/University-at-Buffalo-SEDS/SEDSLaunchCore.git
-    GIT_TAG 4d11fbdf712db547bfe1cc6db82a9119d619dba9
+    GIT_TAG 5fc15d942b3be9f6815a59845f5a50721c6bf73b
     GIT_SHALLOW FALSE
 )
 FetchContent_GetProperties(sedslaunchcore)
@@ -100,6 +100,16 @@ _launchcore_read_layout_define(
     "${_launchcore_bsp_config}" BOARD_SLOT_A_SIZE _launchcore_slot_size)
 _launchcore_read_layout_define(
     "${_launchcore_bsp_config}" BOARD_VECTOR_TABLE _launchcore_vector_table)
+_launchcore_read_layout_define(
+    "${_launchcore_bsp_config}" BOARD_METADATA0_BASE _launchcore_metadata0_base)
+_launchcore_read_layout_define(
+    "${_launchcore_bsp_config}" BOARD_METADATA1_BASE _launchcore_metadata1_base)
+_launchcore_read_layout_define(
+    "${_launchcore_bsp_config}" LAUNCHCORE_FLASH_ERASE_SIZE _launchcore_metadata_size)
+math(EXPR _launchcore_cmake_metadata0 "${LAUNCHCORE_METADATA0_BASE}")
+if(NOT _launchcore_cmake_metadata0 EQUAL _launchcore_metadata0_base)
+    message(FATAL_ERROR "LAUNCHCORE_METADATA0_BASE disagrees with Bootloader/board_config.h")
+endif()
 math(EXPR _launchcore_firmware_capacity
     "${_launchcore_slot_size} - (${_launchcore_vector_table} - ${_launchcore_slot_base})")
 # The CMake addresses, VECT_TAB_OFFSET and the application linker script must
@@ -174,6 +184,8 @@ add_executable(${LAUNCHCORE_BOOTLOADER_TARGET}
     ${_launchcore_bootloader_sha256_source}
     "${sedslaunchcore_SOURCE_DIR}/bootloader/src/main.c"
     "${sedslaunchcore_SOURCE_DIR}/bootloader/src/boot_jump.c"
+    # HAL_GetTick() (Bootloader/platform.c): a real millisecond clock.
+    "${sedslaunchcore_SOURCE_DIR}/bootloader/drivers/cortex_m/dwt_tick.c"
     "${CMAKE_SOURCE_DIR}/Bootloader/platform.c"
     "${sedslaunchcore_SOURCE_DIR}/bootloader/src/storage.c"
     "${CMAKE_SOURCE_DIR}/Bootloader/storage_internal_flash.c"
@@ -264,6 +276,10 @@ add_custom_command(
             --app "${_app_image}"
             --app-base "${LAUNCHCORE_APP_SLOT_BASE}"
             --metadata-base "${LAUNCHCORE_METADATA0_BASE}"
+            # Both metadata pages in full (metadata1 erased): flashing the
+            # factory image clears an older record in either page.
+            --metadata1-base "${_launchcore_metadata1_base}"
+            --metadata-size "${_launchcore_metadata_size}"
             --output "${_factory_image}"
     DEPENDS ${CMAKE_PROJECT_NAME} ${LAUNCHCORE_BOOTLOADER_TARGET}
             "${_app_image}" "${_bootloader_bin}"

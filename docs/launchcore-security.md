@@ -1,7 +1,7 @@
 # LaunchCore 3.0 security model
 
 DAQ-Board runs the SEDS LaunchCore 3.0 security model (LaunchCore
-`4d11fbd`, pinned in `cmake/launchcore_stm32.cmake`): the bootloader checks an Ed25519
+`5fc15d9`, pinned in `cmake/launchcore_stm32.cmake`): the bootloader checks an Ed25519
 signature on every application image it installs or boots, and trusts only
 the team signing key. LaunchCore's own documents describe the model in full:
 `docs/security_model.md`, `docs/key_management.md`, `docs/provisioning.md`
@@ -109,6 +109,43 @@ for example taken from the end of the delta region), add the region to the
 flash profile, and register the provisioned key at startup with
 `launchcore_provision_get(LAUNCHCORE_PROVISION_TAG_E2E_KEY, ...)`.
 
+## Factory flash, adoption and recovery (LaunchCore `5fc15d9`)
+
+On 2026-11-30 a DAQ factory flash left the board in the bootloader: the factory
+image's sequence-1 metadata record in metadata0 lost to a sequence-174 record
+an older firmware had left in metadata1, which named the previous image, so
+the bootloader rejected Slot A. Three changes, on every LaunchCore board:
+
+- **A factory flash erases both metadata pages** (0x081F8000 and 0x081FA000,
+  8 KiB pages, bank 2 252-253) every time, and the persistent store (0x081FC000,
+  16 KiB, 254-255) unless it is kept. `build.py` erases them with STM32_Programmer_CLI `-e <pages>` or `st-flash erase <addr> <size>` before writing; with DFU the store erase is a mass erase, and with `--keep-persist` the factory image's own coverage of both metadata pages clears them (dfu-util and the GDB methods erase every page they write). The factory image
+  itself also covers both metadata pages, metadata1 as 0xFF
+  (`mkfactory.py --metadata1-base/--metadata-size`), so any programmer that
+  writes it clears a stale record. The erase ranges come from
+  `Bootloader/board_config.h` through `cmake/launchcore_flash_layout.py`
+  (LaunchCore's `tools/launchcore_flash_layout.py`, the same file in every
+  board). An application-only flash (`--image firmware`) erases no metadata.
+- **The bootloader adopts a newly flashed image.** If Slot A holds an image
+  whose SHA-256 differs from the one the newest metadata record names (an SWD
+  application-only flash, or a factory flash over an old record), and the
+  image passes every boot check (header, slot, CRC-32, SHA-256, and the
+  Ed25519 signature by the team key on a signing bootloader), the bootloader
+  writes a new record that makes it the **pending** trial image. The
+  application's confirm completes it as after an OTA; an image that never
+  confirms is rejected after 3 boots and is not adopted again. Unsigned,
+  foreign-key or corrupt images are never adopted: the slot is rejected and
+  the board stays in the bootloader; re-flashing the previous signed image
+  (or any other signed one) over SWD brings it back as a pending trial.
+  Blank metadata is not adopted from.
+- **The bootloader's `HAL_GetTick()` is a real millisecond clock** (DWT cycle
+  counter). It advanced once per call before, so the HAL's 1 ms ICACHE wait
+  timed out after two polls and its 1 s flash wait after about a thousand;
+  a metadata commit could then report an erase failure after erasing the page.
+  That is why the DAQ's metadata0 read back blank. Nothing was lost (the
+  other page holds the previous record), but the bootloader could not commit.
+- **Size:** the Release flight bootloader (signing, HASH peripheral) is 22,620 B of 32,768 (was 22,056 B); the simulator build (software SHA-256) is 22,136 B (was 21,572 B).
+- **Recovery:** when nothing can boot, it has no recovery link; it stays in the bootloader (it never returns from `main()` into the startup idle loop any more), feeds the watchdog so a running IWDG does not turn the fault into a reset loop that rewrites metadata on every boot, and keeps its pins in their reset state. There is no status LED in the bootloader. Reflash over SWD (or the ROM DFU loader with BOOT0). LaunchCore does not jump into the ROM bootloader itself: that loader drives communication pins (USART, FDCAN, SPI, I2C, USB) that a flight board may also wire to outputs.
+
 ## Hardware checks before flight (HITL)
 
 - [ ] Wired factory flash of the new layout (`./build.py flash --release --method stm32prog-cli`, factory image, persistent store erased): a 2.x bootloader cannot be replaced by OTA here (bootloader bundles are not used on this board), and a 3.0 signing bootloader needs a signed image.
@@ -119,3 +156,6 @@ flash profile, and register the provisioned key at startup with
 - [ ] Rollback: an OTA image that never confirms is rejected after the boot attempts and the previous signed image runs again.
 - [ ] Watchdog: with the IWDG option bytes in software mode the bootloader's verify time cannot trip the watchdog; confirm the option bytes (IWDG_SW) on one board.
 - [ ] Bench boards: a `--no-sign` bootloader runs the signed release image.
+- [ ] Factory flash over stale metadata: on a board that has run an older image (both metadata pages valid), `./build.py flash --release --method stm32prog-cli` erases 0x081F8000-0x081FFFFF (both metadata pages and the store) as printed, and the new image boots and confirms. Read back: metadata0 holds a sequence-1 record with the new image's hash and Slot A CONFIRMED; metadata1 is blank (`tools/metadata_decode.py` in the LaunchCore checkout, or `STM32_Programmer_CLI -r32 0x081F8000 0x40`). The same with `--keep-persist` (metadata still erased, store kept).
+- [ ] Adoption: with the board running a confirmed signed image, write a *different* team-signed packaged image to Slot A only (`STM32_Programmer_CLI -c port=SWD -w <Board>.launchcore.img 0x08008000 -v -rst`, no erase of the metadata). It boots; metadata shows Slot A PENDING with the new hash and boot_attempts 1, then CONFIRMED once the application confirms. Repeat with an unsigned (`--no-sign`) image: it does not run, Slot A is marked BAD, the board stays in the bootloader; re-flash the signed image and it is adopted again (PENDING, then CONFIRMED).
+- [ ] Recovery hold: with no valid image (e.g. the unsigned image above), the board stays in the bootloader for minutes without resetting; the metadata sequence does not climb across power cycles.

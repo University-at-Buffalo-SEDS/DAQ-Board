@@ -39,6 +39,7 @@ from typing import Iterable, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "cmake"))
 import launchcore_signing  # noqa: E402  (cmake/launchcore_signing.py)
+import launchcore_flash_layout  # noqa: E402  (cmake/launchcore_flash_layout.py, LaunchCore's tools copy)
 
 
 # ---------------------------
@@ -543,37 +544,29 @@ class OtaLayout:
     secondary_size: int = 0
 
 
-# What a persistent-store erase wipes on this board. The bootloader, the
-# application slot and LaunchCore metadata are separate pages and stay.
+# What a persistent-store erase wipes on this board. The bootloader and the
+# application slot stay; a factory flash also erases both LaunchCore metadata
+# pages (flash_erase_plan).
 PERSIST_CONTENTS = ("every LaunchCore persistent record: the cached flight state, boot identity, "
                     "recovery floor and commissioning record, and the load-cell calibration and "
                     "KG50 input setting")
 
 
-@dataclass(frozen=True)
-class PersistRegion:
-    base: int
-    size: int
-    page_size: int
-    flash_base: int
-
-    @property
-    def pages(self) -> range:
-        first = (self.base - self.flash_base) // self.page_size
-        return range(first, first + self.size // self.page_size)
+EraseRegion = launchcore_flash_layout.EraseRegion
 
 
-def persist_region(repo_root: Path) -> PersistRegion:
-    region = PersistRegion(board_macro(repo_root, "PERSIST_BASE"), board_macro(repo_root, "PERSIST_SIZE"),
-                           board_macro(repo_root, "FLASH_ERASE_SIZE"),
-                           board_macro(repo_root, "INTERNAL_FLASH_BASE"))
-    if (region.size <= 0 or region.base < region.flash_base or
-            (region.base - region.flash_base) % region.page_size or region.size % region.page_size):
-        raise FriendlyError("The persistent store region is not whole flash pages: check board_config.h")
-    return region
+def flash_layout(repo_root: Path) -> "launchcore_flash_layout.FlashLayout":
+    try:
+        return launchcore_flash_layout.FlashLayout.from_board(repo_root)
+    except launchcore_flash_layout.LayoutError as error:
+        raise FriendlyError(f"{error}") from None
 
 
-def describe_persist_erase(region: PersistRegion) -> str:
+def persist_region(repo_root: Path) -> EraseRegion:
+    return flash_layout(repo_root).persist_region
+
+
+def describe_persist_erase(region: EraseRegion) -> str:
     return (f"Erasing the persistent store 0x{region.base:08X}-0x{region.base + region.size - 1:08X} "
             f"({region.size // 1024} KiB, pages {region.pages.start}-{region.pages.stop - 1}): "
             f"{PERSIST_CONTENTS}. Pass --keep-persist to keep them.")
@@ -584,6 +577,37 @@ def persist_erase_selected(args: argparse.Namespace, kind: str) -> bool:
     if args.keep_persist:
         return False
     return bool(args.erase_persist) or kind == "factory"
+
+
+def flash_erase_plan(repo_root: Path, args: argparse.Namespace, kind: str) -> list[EraseRegion]:
+    """What to erase before writing. A factory flash always erases both
+    LaunchCore metadata pages: its sequence-1 record must not lose to an
+    older record left in metadata1 (DAQ, 2026-11-30). It also erases the
+    persistent store unless --keep-persist. An application-only flash never
+    erases metadata (the bootloader adopts a valid new image as a pending
+    trial) and erases the store only with --erase-persist."""
+    layout = flash_layout(repo_root)
+    persist = persist_erase_selected(args, kind)
+    if kind == "factory":
+        return layout.factory_erase(persist)
+    return [layout.persist_region] if persist else []
+
+
+def describe_erase(regions: list[EraseRegion], repo_root: Path) -> str:
+    store = persist_region(repo_root)
+    parts = [region.describe() for region in regions]
+    text = "Erasing " + "; ".join(parts) + "."
+    if any(region.base <= store.base and store.base + store.size <= region.end for region in regions):
+        text += f" The persistent store holds {PERSIST_CONTENTS}. Pass --keep-persist to keep them."
+    return text
+
+
+def image_covers_erase(bin_path: Path, addr: str, regions: list[EraseRegion]) -> bool:
+    """True when the written image itself covers every region (programmers
+    erase the pages they write), e.g. a factory image's metadata pages."""
+    if ":" in addr or not bin_path.is_file():
+        return False
+    return launchcore_flash_layout.image_covers(bin_path.stat().st_size, int(addr, 0), regions)
 
 
 def board_macro_optional(repo_root: Path, suffix: str) -> int | None:
@@ -763,19 +787,26 @@ def build_selected_artifact(
 # Flashing
 # ---------------------------
 
-def flash_dfu(ui: UI, bin_path: Path, addr: str, erase: Optional[PersistRegion] = None) -> None:
+def flash_dfu(ui: UI, bin_path: Path, addr: str, erase: Optional[list[EraseRegion]] = None) -> None:
     if which("dfu-util") is None:
         raise FriendlyError("dfu-util not found.\n"
                             "Install it (e.g., apt-get install dfu-util, brew install dfu-util) "
                             "or use --method st-flash / st-util.")
-    if erase is not None:
+    if erase and image_covers_erase(bin_path, addr, erase):
+        # The factory image covers both metadata pages (metadata1 as 0xFF) and
+        # dfu-util erases every page it downloads to.
+        ui.say("info", "The factory image covers both LaunchCore metadata pages; DFU erases them "
+                       "as it writes.")
+        erase = None
+    if erase:
         # dfu-util cannot erase a page range alone: mass-erase the chip, then
         # write the factory image (bootloader, application and metadata).
-        if ":" in addr or int(addr, 0) != erase.flash_base:
+        if ":" in addr or int(addr, 0) != erase[0].flash_base:
             raise FriendlyError("A DFU persistent-store erase mass-erases the chip, so it needs the "
                                 "factory image at the flash base. Use --keep-persist, or flash the "
                                 "factory image.")
-        ui.say("warn", describe_persist_erase(erase) + " DFU erases the whole chip first.")
+        ui.say("warn", describe_erase(erase, Path(__file__).resolve().parent) +
+               " DFU erases the whole chip first.")
         dfuse_address = f"{addr}:mass-erase:force:leave"
     else:
         dfuse_address = addr if ":" in addr else f"{addr}:leave"
@@ -838,20 +869,22 @@ def st_flash_version(exe: str) -> tuple[int, ...]:
 
 
 def flash_st_flash(ui: UI, bin_path: Path, addr: str, reset: bool,
-                   erase: Optional[PersistRegion] = None) -> None:
+                   erase: Optional[list[EraseRegion]] = None) -> None:
     # st-flash comes from stlink tools
     exe = which("st-flash")
     if exe is None:
         raise FriendlyError("st-flash not found.\n"
                             "Install STLink tools (stlink). On Ubuntu: apt-get install stlink-tools. "
                             "On macOS: brew install stlink.")
-    if erase is not None:
+    if erase:
         # A range erase needs stlink 1.8.0; an older st-flash erases the whole chip.
         if st_flash_version(exe) < (1, 8, 0):
-            raise FriendlyError("st-flash 1.8.0 or newer is needed to erase only the persistent "
-                                "store. Update stlink, use --method stm32prog-cli, or pass --keep-persist.")
-        ui.say("warn", describe_persist_erase(erase))
-        run(ui, ["st-flash", "erase", f"0x{erase.base:08x}", str(erase.size)])
+            raise FriendlyError("st-flash 1.8.0 or newer is needed to erase only the LaunchCore "
+                                "metadata and persistent store. Update stlink or use --method "
+                                "stm32prog-cli.")
+        ui.say("warn", describe_erase(erase, Path(__file__).resolve().parent))
+        for command in launchcore_flash_layout.st_flash_erase_commands(erase):
+            run(ui, command)
     cmd = ["st-flash"]
     if reset:
         cmd.append("--reset")
@@ -878,7 +911,7 @@ def flash_stm32prog_cli(
     stm32prog_cli: str | None,
     connect: str,
     extra_args: list[str],
-    erase: Optional[PersistRegion] = None,
+    erase: Optional[list[EraseRegion]] = None,
 ) -> None:
     exe = (
         stm32prog_cli
@@ -892,9 +925,9 @@ def flash_stm32prog_cli(
                             "or pass --stm32prog-cli /path/to/STM32_Programmer_CLI.")
     verify_stm32_target(exe, connect)
     cmd = [exe, "-c", connect]
-    if erase is not None:
-        ui.say("warn", describe_persist_erase(erase))
-        cmd += ["-e", *[str(page) for page in erase.pages]]
+    if erase:
+        ui.say("warn", describe_erase(erase, Path(__file__).resolve().parent))
+        cmd += launchcore_flash_layout.stm32prog_erase_args(erase)
     cmd += ["-w", str(bin_path), addr, "-v"]
     if reset:
         cmd.append("-rst")
@@ -905,8 +938,9 @@ def flash_stm32prog_cli(
 def flash_selected(ui: UI, repo_root: Path, args: argparse.Namespace, artifact: BuiltArtifact) -> None:
     method = args.method
     addr = args.addr or artifact.address
-    erase = persist_region(repo_root) if persist_erase_selected(args, artifact.kind) else None
-    if erase is not None and method in ("st-util", "stlink-gdbserver"):
+    erase = flash_erase_plan(repo_root, args, artifact.kind)
+    if erase and method in ("st-util", "stlink-gdbserver") and \
+            not image_covers_erase(artifact.path, addr, erase):
         raise FriendlyError(f"--method {method} cannot erase the persistent store. Use dfu, st-flash or "
                             "stm32prog-cli, or pass --keep-persist.")
 
