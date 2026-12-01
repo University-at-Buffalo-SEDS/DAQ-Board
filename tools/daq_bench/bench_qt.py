@@ -48,7 +48,6 @@ WARN_FG, WARN_BG, WARN_LINE = "#fde7b0", "#3a2a0f", "#f4b860"
 BAD_FG, BAD_BG, BAD_LINE = "#ffd1db", "#3a1620", "#f07c96"
 PLOT_BG = "#030c18"
 GRID = (100, 116, 139)
-SETPOINT = "#e2e8f0"
 SERIES_COLORS = ["#f97316", "#22d3ee", "#a3e635", "#f43f5e", "#8b5cf6", "#e879f9", "#10b981",
                  "#fbbf24"]
 
@@ -290,6 +289,14 @@ class ChartCard(QtWidgets.QFrame):
         menu.addAction("Auto-scale", self.set_auto)
         menu.addAction("Lock current range", lambda: self.set_fixed(*self.last_range))
         menu.addAction("Fixed range…", self._ask_range)
+        # A readback can share its commanded chart's Y range to compare them.
+        self.pair_key = series.get("pair")
+        self.match_pair = False
+        if self.pair_key:
+            act = menu.addAction("Match commanded")
+            act.setCheckable(True)
+            act.toggled.connect(self.set_match_pair)
+            self.match_action = act
         self.ybtn.setMenu(menu)
         close = QtWidgets.QToolButton()
         close.setObjectName("flat")
@@ -328,11 +335,8 @@ class ChartCard(QtWidgets.QFrame):
         self.sub.setVisible(bool(self.volts_key))
         lay.addWidget(self.sub)
         self.plot = _plot_widget(100)
+        # One series per chart: nothing is drawn on top of it.
         self.curve = self.plot.getPlotItem().plot(connect="finite")
-        self.setpoint = None
-        if series.get("setpoint"):
-            self.setpoint = self.plot.getPlotItem().plot(
-                pen=pg.mkPen(SETPOINT, width=1.2, style=QtCore.Qt.PenStyle.DashLine), connect="finite")
         lay.addWidget(self.plot)
         self.stats = _label("", muted=True)
         self.stats.setStyleSheet("font-size:11px;")
@@ -364,7 +368,18 @@ class ChartCard(QtWidgets.QFrame):
         self.ybtn.setText("Y auto")
         self.range_changed.emit(self.key)
 
+    def set_match_pair(self, on: bool) -> None:
+        self.match_pair = bool(on and self.pair_key)
+        if self.match_pair:
+            self.fixed = None
+        self.ybtn.setText("Y = cmd" if self.match_pair else ("Y fixed" if self.fixed else "Y auto"))
+        if self.pair_key and self.match_action.isChecked() != self.match_pair:
+            self.match_action.setChecked(self.match_pair)
+        self.range_changed.emit(self.key)
+
     def set_auto(self) -> None:
+        if self.pair_key and self.match_pair:
+            self.set_match_pair(False)
         self.fixed = None
         self.ybtn.setText("Y auto")
         self.range_changed.emit(self.key)
@@ -1380,6 +1395,10 @@ class BenchWindow(QtWidgets.QMainWindow):
                 card = self.cards.pop(k)
                 self.flow.grid.removeWidget(card)
                 card.deleteLater()
+        for k in vis:
+            # A readback shares its commanded chart's time axis.
+            pk = self.cards[k].pair_key
+            self.cards[k].plot.setXLink(self.cards[pk].plot if pk in self.cards else None)
         self.flow.set_cards([self.cards[k] for k in vis])
         ip = self.overlay.getPlotItem()
         for k in list(self.overlay_curves):
@@ -1837,29 +1856,22 @@ class BenchWindow(QtWidgets.QMainWindow):
                 unit = card.series.get("unit", "") if card.chart_volts else "V"
                 card.sub.setText(("calibrated " if card.chart_volts else "raw ") +
                                  (f"{ov:.{3 if card.chart_volts else 6}f} {unit}" if math.isfinite(ov) else "-"))
-            card.curve.setData(x, y, connect="finite")
             st = window_stats(raw)
             lo, hi = (st[0], st[1]) if st else (math.nan, math.nan)
-            sp_key = card.series.get("setpoint")
-            ch = int(k[3]) if k.startswith("dac") and k[3:4].isdigit() else None
-            if card.setpoint is not None and ch in self.waves:
-                wxy = self._wave_xy(ch, t_end, buckets)
-                card.setpoint.setData(*(wxy or ([], [])), connect="finite")
-                if wxy is not None:
-                    fin = wxy[1][np.isfinite(wxy[1])]
-                    if len(fin):
-                        lo = float(fin.min()) if not math.isfinite(lo) else min(lo, float(fin.min()))
-                        hi = float(fin.max()) if not math.isfinite(hi) else max(hi, float(fin.max()))
-            elif card.setpoint is not None and sp_key:
-                sx, sy, sraw = self._series_xy(sp_key, sl, t_end, buckets)
-                card.setpoint.setData(sx, sy, connect="finite")
-                sst = window_stats(sraw)
-                if sst:
-                    lo = sst[0] if not math.isfinite(lo) else min(lo, sst[0])
-                    hi = sst[1] if not math.isfinite(hi) else max(hi, sst[1])
+            ch = card.series.get("dac")
+            wxy = self._wave_xy(ch, t_end, buckets) if ch in self.waves else None
+            if wxy is not None:
+                # A running waveform: the commanded chart draws the waveform the
+                # board plays (its envelope at this zoom), its only series.
+                x, y = wxy
+                fin = y[np.isfinite(y)]
+                if len(fin):
+                    lo, hi = float(fin.min()), float(fin.max())
+            card.curve.setData(x, y, connect="finite")
             item = card.plot.getPlotItem()
             item.setXRange(-self.window_s, 0, padding=0)
-            yr = card.fixed or nice_range(lo, hi)
+            pair = self.cards.get(card.pair_key) if card.pair_key and card.match_pair else None
+            yr = card.fixed or (pair.last_range if pair is not None else nice_range(lo, hi))
             card.last_range = yr
             item.setYRange(*yr, padding=0)
             last = raw[-1] if len(raw) else math.nan

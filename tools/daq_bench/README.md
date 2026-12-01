@@ -156,15 +156,17 @@ may drive the DAC, red with the reason when not) and one box per output.
   that card; every channel's pin volts (hidden by default); the 17 STM32
   analog values (V / A); VDDA and the MCP3564R die temperature; for each DAC
   output (both OUT1 and OUT2) the commanded level and the ADC4 readback in
-  P10 connector volts, each on its own chart with the **set point (or the
-  commanded waveform) drawn dashed**, plus the pin-volt
-  data-register/readback values (hidden by default).
+  P10 connector volts, **each on its own chart, the commanded one right
+  before its readback** (linked time axes; the readback's Y menu offers
+  *Match commanded*), plus the set point and the pin-volt
+  data-register/readback values (hidden by default). Every chart draws one
+  series only: nothing is overlaid, except in the explicit **Overlay** view.
 - **Time window** 10 s / 30 s / 2 min / 10 min. Each chart is decimated to
   the min and max of every pixel column, so spikes always show and a 10-minute
   window (12 000 samples per channel) costs about the same to draw as 10 s.
   Gaps in the stream and invalid samples break the line.
-- **Y axis**: auto-scaled to the window (including the DAC set point); per
-  card, `Y auto` → *Lock current range* or *Fixed range…*. A value outside a
+- **Y axis**: auto-scaled to the window; per card, `Y auto` → *Lock
+  current range* or *Fixed range…* (a DAC readback also *Match commanded*). A value outside a
   fixed range is flagged "off scale".
 - **Pause** (or Space) freezes the charts while samples keep being buffered;
   **Clear** drops the buffered samples; **Export CSV…** saves exactly the
@@ -192,7 +194,8 @@ may drive the DAC, red with the reason when not) and one box per output.
   board reports (offset/centre, peak amplitude, frequency, start phase,
   duty, steps/dwell, ramp down, stop frequency/sweep time/log sweep); the
   whole waveform must stay inside the connector window, and the commanded
-  waveform is drawn on that output's charts. Boards that report no
+  waveform is the commanded chart's series while it runs (its readback stays
+  on its own chart). Boards that report no
   waveforms show DC only. Fields STATUS adds per channel are listed under
   it. Refusals (host limit check, board result such as "refused: network
   up") appear in red under the output.

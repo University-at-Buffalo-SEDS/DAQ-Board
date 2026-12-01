@@ -47,7 +47,9 @@ ROW_HEAD = ["n", "host_time", "uptime_ms", "counter"]
 def series_keys(mcp_units: dict[int, str] | None = None) -> list[dict]:
     """Every plotted value, in default display order. `unit` is the engineering
     unit where the tool knows it; `show` is the page's default visibility;
-    `setpoint` names the series drawn dashed on the same chart."""
+    Every chart draws its own series only (no overlays). A DAC readback has
+    `pair`: the commanded series, charted right before it so the two compare
+    side by side (linked time axis; its Y axis can match the commanded one)."""
     units = {**MCP_UNIT_DEFAULT, **(mcp_units or {})}
     out = []
     for ch, label in MCP_LABELS.items():
@@ -68,9 +70,9 @@ def series_keys(mcp_units: dict[int, str] | None = None) -> list[dict]:
              "show": True}]
     for c in range(P.DAC_CHANNELS):
         out.append({"key": f"dac{c}_cmd_v", "label": f"OUT{c + 1} commanded (P10)", "group": "DAC",
-                    "unit": "V", "show": True, "setpoint": f"dac{c}_set_v"})
+                    "unit": "V", "show": True, "dac": c})
         out.append({"key": f"dac{c}_rb_v", "label": f"OUT{c + 1} readback (P10)", "group": "DAC",
-                    "unit": "V", "show": True, "setpoint": f"dac{c}_set_v"})
+                    "unit": "V", "show": True, "pair": f"dac{c}_cmd_v"})
         out.append({"key": f"dac{c}_set_v", "label": f"OUT{c + 1} set point (P10)", "group": "DAC",
                     "unit": "V", "show": False})
         out.append({"key": f"dac{c}_out", "label": f"OUT{c + 1} data reg (pin)", "group": "DAC pin",

@@ -669,9 +669,18 @@ class AppTests(unittest.TestCase):
             self.assertEqual(keys[name]["unit"], unit)
         self.assertEqual(keys["mcp0_cal"]["unit"], "kg")
         self.assertEqual(keys["mcp6_cal"]["unit"], "psi")
+        order = list(keys)
         for c in (0, 1):
-            self.assertEqual(keys[f"dac{c}_cmd_v"]["setpoint"], f"dac{c}_set_v")
-            self.assertEqual(keys[f"dac{c}_rb_v"]["setpoint"], f"dac{c}_set_v")
+            # No overlays: a readback is paired with (and charted right after)
+            # its commanded series; the set point stays a CSV column of its own.
+            self.assertNotIn("setpoint", keys[f"dac{c}_cmd_v"])
+            self.assertNotIn("setpoint", keys[f"dac{c}_rb_v"])
+            self.assertEqual(keys[f"dac{c}_rb_v"]["pair"], f"dac{c}_cmd_v")
+            self.assertEqual(order.index(f"dac{c}_rb_v"), order.index(f"dac{c}_cmd_v") + 1)
+            self.assertTrue(keys[f"dac{c}_cmd_v"]["show"] and keys[f"dac{c}_rb_v"]["show"])
+            for col in (f"dac{c}_cmd_v", f"dac{c}_rb_v", f"dac{c}_set_v"):
+                self.assertIn(col, bench_app.CSV_COLUMNS)
+        self.assertFalse([k for k in keys.values() if "setpoint" in k])
         self.assertEqual(bench_app.COLUMNS[:4], ["n", "host_time", "uptime_ms", "counter"])
         self.assertEqual(len(set(bench_app.COLUMNS)), len(bench_app.COLUMNS))
 

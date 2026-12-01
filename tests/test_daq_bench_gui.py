@@ -216,8 +216,10 @@ class DesktopUiTests(unittest.TestCase):
         def drawn_max(curve):
             y = curve.getData()[1]
             return -math.inf if y is None or not np.isfinite(y).any() else float(np.nanmax(y))
-        self.assertTrue(self.wait_for(lambda: drawn_max(dac_card.setpoint) > 1.24))
         self.assertTrue(self.wait_for(lambda: drawn_max(dac_card.curve) > 1.2))
+        rb_card = win.cards["dac0_rb_v"]
+        win.scroll.ensureWidgetVisible(rb_card)
+        self.assertTrue(self.wait_for(lambda: drawn_max(rb_card.curve) > 1.0))
         self.assertTrue(self.wait_for(lambda: win.dac_boxes[0].set_btn.isEnabled()))
         self.assertEqual(win.dac_boxes[0].volts.maximum(), self.board.info.dac_max_v)
         self.shot("daq_bench_cards.png")
@@ -332,6 +334,34 @@ class DesktopUiTests(unittest.TestCase):
         self.assertTrue(self.wait_for(lambda: win.p_cpu.text() == "DAQ CPU n/a"))
         self.assertFalse(win.kg50_btn.isEnabled())
 
+    def test_every_card_draws_exactly_one_series(self):
+        win = self.win
+        self.assertTrue(self.wait_for(lambda: len(win.buffer) >= 20))
+        win.request_set.emit(1, 1.0, 3000)
+        self.assertTrue(self.wait_for(lambda: self.board.dac[1].active))
+        self.spin(0.5)
+        for key, card in win.cards.items():
+            self.assertEqual(len(card.plot.getPlotItem().listDataItems()), 1, key)
+        order = [k for k in win.order if k in win.cards]
+        for c in (0, 1):
+            cmd, rb = win.cards[f"dac{c}_cmd_v"], win.cards[f"dac{c}_rb_v"]
+            # Adjacent, the commanded first, with linked time axes.
+            self.assertEqual(order.index(f"dac{c}_rb_v"), order.index(f"dac{c}_cmd_v") + 1)
+            self.assertIs(rb.plot.getPlotItem().getViewBox().linkedView(0), cmd.plot.getPlotItem().getViewBox())
+        # "Match commanded": the readback takes the commanded chart's Y range.
+        rb, cmd = win.cards["dac1_rb_v"], win.cards["dac1_cmd_v"]
+        win.scroll.ensureWidgetVisible(rb)
+        rb.set_match_pair(True)
+        self.assertTrue(self.wait_for(lambda: rb.last_range == cmd.last_range))
+        self.assertEqual(rb.ybtn.text(), "Y = cmd")
+        rb.set_auto()
+        self.assertFalse(rb.match_pair)
+        # The explicit Overlay view still draws every shown channel together.
+        win.set_view("overlay")
+        self.spin(0.3)
+        self.assertEqual(set(win.overlay_curves), {k for k in win.cards})
+        win.set_view("cards")
+
     def test_new_series_appear_with_saved_settings(self):
         s = QtCore.QSettings(str(Path(self.dir.name) / "old.ini"), QtCore.QSettings.Format.IniFormat)
         old = [k for k in COLUMNS[4:] if not k.endswith("_v") or k.startswith("dac")]
@@ -391,11 +421,17 @@ class DesktopUiTests(unittest.TestCase):
             self.assertTrue(self.wait_for(lambda: "accepted Sine" in box.msg.text()))
             card = win.cards["dac0_cmd_v"]
             win.scroll.ensureWidgetVisible(card)
-            self.assertTrue(self.wait_for(
-                lambda: card.setpoint.getData()[1] is not None and len(card.setpoint.getData()[1]) > 10))
-            y = card.setpoint.getData()[1]
+            # The commanded chart draws the waveform as its only series; the
+            # readback chart is untouched by it.
+            def wave_drawn():
+                y = card.curve.getData()[1]
+                return y is not None and len(y) > 10 and np.nanmin(y) < 0.85
+            self.assertTrue(self.wait_for(wave_drawn))
+            y = card.curve.getData()[1]
             self.assertLessEqual(np.nanmax(y), 1.2 + 1e-6)
             self.assertGreaterEqual(np.nanmin(y), 0.8 - 1e-6)
+            self.assertEqual(len(card.plot.getPlotItem().listDataItems()), 1)
+            self.assertEqual(len(win.cards["dac0_rb_v"].plot.getPlotItem().listDataItems()), 1)
             self.shot("daq_bench_waveform.png")
         finally:
             bench_waveforms.validate = old_validate
