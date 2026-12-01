@@ -2,7 +2,13 @@
 
 The DAQ Board targets the STM32U585 and samples fill-system instrumentation for
 publication over the SEDSNet CAN-FD network. The board uses rolling SEDSNet `main` and
-SEDS LaunchCore v1.0.0, fetched by CMake without submodules.
+SEDS LaunchCore 3.0 (pinned commit), fetched by CMake without submodules.
+
+The bootloader is a LaunchCore 3.0 signing bootloader: it runs only images
+signed with the team key (`keys/seds-signing.pub`), so `./build.py build`
+signs the image and asks for the key passphrase; `--no-sign` builds a bench
+bootloader instead. CRC-32 and SHA-256 run on the CRC unit and the HASH
+peripheral. See [docs/launchcore-security.md](docs/launchcore-security.md).
 
 LaunchCore derives the 2 MiB flash layout, linker scripts, Slot A, OTA staging,
 and persistent regions from `Bootloader/board_config.h`. OTA artifacts use the
