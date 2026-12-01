@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""Operate the DAQ board over the ST-Link virtual COM port (USART1, 115200 8N1).
+
+  daq_bench.py --port /dev/ttyACM0 info|status|read
+  daq_bench.py --port COM5 stream --rate 10 --count 50 [--csv FILE]
+  daq_bench.py --port /dev/cu.usbmodem1 set-dac --channel 0 --volts 1.0 [--hold 30]
+  daq_bench.py --port /dev/ttyACM0 off [--channel 0]
+  daq_bench.py --port /dev/ttyACM0 ui
+  daq_bench.py --simulate <command>      (no hardware; Python model of the firmware)
+  daq_bench.py --list-ports
+
+See tools/daq_bench/README.md and docs/stlink-bench.md.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import signal
+import sys
+import threading
+import webbrowser
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import protocol as P  # noqa: E402
+from bench_client import BenchClient, BenchError  # noqa: E402
+from bench_sim import SimBoard, SimulatorTransport  # noqa: E402
+from bench_transport import SerialTransport, list_ports  # noqa: E402
+
+
+def parse_args(argv):
+    ap = argparse.ArgumentParser(prog="daq_bench.py", description=__doc__.split("\n\n")[0])
+    ap.add_argument("--port", help="serial port of the ST-Link VCP (e.g. /dev/ttyACM0, COM5)")
+    ap.add_argument("--simulate", action="store_true", help="talk to the built-in board simulator")
+    ap.add_argument("--list-ports", action="store_true", help="list serial ports and exit")
+    ap.add_argument("--timeout", type=float, default=0.5, help="reply timeout, s (default 0.5)")
+    ap.add_argument("--retries", type=int, default=2, help="retries per request (default 2)")
+    ap.add_argument("--json", action="store_true", help="print JSON instead of text")
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
+                        help="print JSON instead of text")
+    sub = ap.add_subparsers(dest="command")
+
+    def add(name, **kw):
+        return sub.add_parser(name, parents=[common], **kw)
+
+    add("info", help="HELLO: protocol version and the board's DAC limits")
+    add("status", help="GET_STATUS: network/gate state and DAC channels")
+    add("read", help="READ: one sample of every channel")
+    s = add("stream", help="stream samples")
+    s.add_argument("--rate", type=int, default=10, help="Hz, 1..stream max from INFO (default 10)")
+    s.add_argument("--count", type=int, default=0, help="samples to print (0 = until Ctrl-C)")
+    s.add_argument("--csv", type=Path, help="also record to this new CSV file (never overwritten)")
+    d = add("set-dac", help="drive a DC level (held with lease keepalives)")
+    d.add_argument("--channel", type=int, choices=(0, 1), required=True, help="0 = OUT1/PA4, 1 = OUT2/PA5")
+    d.add_argument("--volts", type=float, required=True, help="DAC-pin volts within the INFO limits")
+    d.add_argument("--lease-ms", type=int, default=0, help="lease (0 = board default)")
+    d.add_argument("--hold", type=float, default=None,
+                   help="seconds to hold, then turn off (default: until Ctrl-C; 0 = set once "
+                        "and leave it to the lease)")
+    o = add("off", help="turn a bench DAC output off")
+    o.add_argument("--channel", type=int, choices=(0, 1), help="default: both")
+    u = add("ui", help="local web UI on 127.0.0.1")
+    u.add_argument("--http-port", type=int, default=8765, help="0 = any free port (default 8765)")
+    u.add_argument("--rate", type=int, default=10, help="stream rate, Hz (default 10)")
+    u.add_argument("--history", type=float, default=600, help="seconds kept for plots (default 600)")
+    u.add_argument("--record-dir", type=Path, default=Path.cwd(), help="where Record CSV writes")
+    u.add_argument("--no-browser", action="store_true", help="do not open a browser")
+    args = ap.parse_args(argv)
+    if not args.list_ports and not args.command:
+        ap.error("a command is required (info, status, read, stream, set-dac, off, ui)")
+    if not args.list_ports and not args.simulate and not args.port:
+        ap.error("--port is required (or --simulate); --list-ports shows candidates")
+    return args
+
+
+def open_client(args) -> tuple[BenchClient, SimBoard | None]:
+    if args.simulate:
+        board = SimBoard()
+        return BenchClient(SimulatorTransport(board), args.timeout, args.retries), board
+    return BenchClient(SerialTransport(args.port), args.timeout, args.retries), None
+
+
+def fmt(v, digits=4):
+    return "-" if v is None else f"{v:.{digits}f}"
+
+
+def print_info(info: P.Info, out) -> None:
+    print(f"protocol v{info.protocol_version}, board kind {info.board_kind}, "
+          f"{info.dac_channels} DAC / {info.mcp_channels} MCP / {info.analog_values} analog", file=out)
+    print(f"DAC limits {info.dac_min_v:.2f}..{info.dac_max_v:.2f} V (codes {info.dac_code_lo}.."
+          f"{info.dac_code_hi}, nominal ref {info.dac_vref_nominal_v:.2f} V)", file=out)
+    print(f"lease {info.lease_min_ms}..{info.lease_max_ms} ms (default {info.lease_default_ms}), "
+          f"stream <= {info.stream_max_hz} Hz, bench DAC control "
+          f"{'built' if info.dac_control else 'NOT built'}", file=out)
+
+
+def print_status(s: P.Status, out) -> None:
+    print(f"uptime {s.uptime_ms / 1000:.1f} s, network {'UP' if s.network_up else 'down'}, "
+          f"flight state {s.flight_state if s.flight_state_known else 'none'}, "
+          f"bench gate: {s.bench_gate_name}", file=out)
+    print(f"VDDA {fmt(s.vdda_v, 3)} V, guard codes {s.guard_lo}..{s.guard_hi}, clamps {s.guard_clamps}, "
+          f"frames {s.frames_ok} ok / {s.frames_bad} bad", file=out)
+    for c, d in enumerate(s.dac):
+        state = f"ON ({d.owner_name})" if d.active else f"off ({d.off_reason_name})"
+        print(f"OUT{c + 1}: {state} setpoint {fmt(d.setpoint_v)} V output {fmt(d.output_v)} V "
+              f"readback {fmt(d.readback_v)} V code {d.code} last bench {P.result_name(d.bench_result)}"
+              f" #{d.bench_request_id}", file=out)
+
+
+def print_sample(s: P.Sample, out) -> None:
+    print(f"sample {s.counter} at {s.uptime_ms / 1000:.3f} s, VDDA {fmt(s.vdda_v, 3)} V, "
+          f"MCP {fmt(s.mcp_temp_c, 1)} C", file=out)
+    for m in s.mcp:
+        flags = ("" if m.valid else " INVALID") + (" OVER-HIGH" if m.over_high else "") + \
+                (" OVER-LOW" if m.over_low else "")
+        age = "old" if m.age_ms is None else f"{m.age_ms} ms"
+        print(f"  CH{m.channel}: pin {fmt(m.pin_v, 6)} V value {fmt(m.value, 6)} cal "
+              f"{fmt(m.calibrated, 3)} {m.unit_name} code {m.code} age {age}{flags}", file=out)
+    print("  " + "  ".join(f"{n}={fmt(v)}" for n, v in s.analog_named.items()), file=out)
+    for c in range(P.DAC_CHANNELS):
+        print(f"  OUT{c + 1}: data {fmt(s.dac_output_v[c])} V readback {fmt(s.dac_readback_v[c])} V",
+              file=out)
+
+
+def emit(args, obj, printer, out) -> None:
+    if args.json:
+        from bench_web import clean  # noqa: PLC0415
+        print(json.dumps(clean(obj.to_dict()), allow_nan=False), file=out)
+    else:
+        printer(obj, out)
+
+
+def cmd_stream(args, client: BenchClient, out, stop: threading.Event) -> int:
+    from bench_web import Recorder, flatten  # noqa: PLC0415
+    rec = Recorder(args.csv) if args.csv else None
+    try:
+        client.stream_start(args.rate)
+        got = 0
+        while not stop.is_set() and (args.count <= 0 or got < args.count):
+            for s in client.poll_samples(0.1):
+                got += 1
+                if rec:
+                    rec.write(flatten(s))
+                emit(args, s, print_sample, out)
+                if args.count and got >= args.count:
+                    break
+        client.stream_stop()
+    finally:
+        if rec:
+            rec.close()
+    return 0
+
+
+def cmd_set_dac(args, client: BenchClient, out, stop: threading.Event) -> int:
+    info = client.require_info()
+    try:
+        P.check_dac_level(args.volts, info)
+    except P.LimitError as e:
+        print(f"refused by the host, nothing sent: {e}", file=sys.stderr)
+        return 2
+    if args.hold == 0:
+        r = client.set_dac(args.channel, args.volts, args.lease_ms)
+        emit(args, r, lambda r, o: print(f"OUT{r.channel + 1}: {r.result_name}, applied "
+                                         f"{fmt(r.applied_v)} V, code {r.code}", file=o), out)
+        return 0 if r.ok else 3
+    r = client.hold(args.channel, args.volts, args.lease_ms)
+    emit(args, r, lambda r, o: print(f"OUT{r.channel + 1}: {r.result_name}, applied "
+                                     f"{fmt(r.applied_v)} V, code {r.code}", file=o), out)
+    if not r.ok:
+        return 3
+    end = None if args.hold is None else client.clock() + args.hold
+    if not args.json:
+        print("holding" + (" until Ctrl-C" if end is None else f" for {args.hold:g} s") +
+              "; the output turns off on exit", file=out)
+    while not stop.is_set() and (end is None or client.clock() < end):
+        if args.channel not in client.holds:
+            print(f"hold lost: {client.events[-1]['message'] if client.events else 'refused'}",
+                  file=sys.stderr)
+            return 3
+        stop.wait(0.05)
+    return 0
+
+
+def run(argv=None, out=sys.stdout, stop: threading.Event | None = None,
+        client_factory=None) -> int:
+    args = parse_args(argv)
+    stop = stop or threading.Event()
+    if args.list_ports:
+        try:
+            ports = list_ports()
+        except RuntimeError as e:
+            print(e, file=sys.stderr)
+            return 1
+        for dev, desc in ports:
+            print(f"{dev}\t{desc}", file=out)
+        if not ports:
+            print("no serial ports found", file=out)
+        return 0
+    try:
+        client, board = (client_factory or open_client)(args)
+    except (RuntimeError, OSError) as e:
+        print(f"cannot open {args.port}: {e}", file=sys.stderr)
+        return 1
+    try:
+        info = client.hello()
+        if args.command == "info":
+            emit(args, info, print_info, out)
+        elif args.command == "status":
+            emit(args, client.status(), print_status, out)
+        elif args.command == "read":
+            emit(args, client.read(), print_sample, out)
+        elif args.command == "stream":
+            return cmd_stream(args, client, out, stop)
+        elif args.command == "set-dac":
+            return cmd_set_dac(args, client, out, stop)
+        elif args.command == "off":
+            for c in ((args.channel,) if args.channel is not None else (0, 1)):
+                r = client.off(c)
+                emit(args, r, lambda r, o: print(f"OUT{r.channel + 1} off: {r.result_name}", file=o), out)
+        elif args.command == "ui":
+            return cmd_ui(args, client, board, out, stop)
+        return 0
+    except KeyboardInterrupt:
+        return 130
+    except P.VersionMismatch as e:
+        print(f"protocol version mismatch, stopping: {e}", file=sys.stderr)
+        return 4
+    except (BenchError, P.ProtocolError, OSError, FileExistsError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    finally:
+        client.close()
+        client.t.close()
+
+
+def cmd_ui(args, client, board, out, stop) -> int:
+    from bench_web import BenchApp, make_server  # noqa: PLC0415
+    app = BenchApp(client, rate_hz=args.rate, history_s=args.history, record_dir=args.record_dir,
+                   port_name="simulator" if board else args.port, sim_board=board)
+    app.start()
+    server = make_server(app, args.http_port)
+    url = f"http://127.0.0.1:{server.server_port}/"
+    print(f"DAQ bench UI: {url} (Ctrl-C to stop; DAC outputs are turned off on exit)", file=out,
+          flush=True)
+    if not args.no_browser:
+        webbrowser.open(url)
+    t = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.25}, daemon=True)
+    t.start()
+    try:
+        while not stop.wait(0.25):
+            pass
+    finally:
+        server.shutdown()
+        server.server_close()
+        app.close()
+    return 0
+
+
+def _interrupt(*_):
+    raise KeyboardInterrupt
+
+
+def main(argv=None) -> int:
+    # SIGTERM exits like Ctrl-C, so held outputs are turned off on the way out.
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, _interrupt)
+    try:
+        return run(argv)
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DAQ Bench</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--ink:#1d2330;--mute:#677085;--line:#dde1e8;--ok:#1a7f4b;--okbg:#e3f4ea;--bad:#b42318;--badbg:#fde8e6;--warn:#9a6700;--warnbg:#fff4d6;--acc:#2456c9}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif}
+header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--line)}
+header h1{font-size:16px;margin:0 12px 0 0}
+.pill{padding:2px 8px;border-radius:10px;background:#eef0f4;color:var(--mute);white-space:nowrap}
+.pill.ok{background:var(--okbg);color:var(--ok)}.pill.bad{background:var(--badbg);color:var(--bad)}.pill.warn{background:var(--warnbg);color:var(--warn)}
+main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:12px;padding:12px 16px}
+@media (max-width:1000px){main{grid-template-columns:1fr}}
+section{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:10px 12px;min-width:0}
+h2{font-size:13px;margin:0 0 8px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute)}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{padding:3px 6px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th{color:var(--mute);font-weight:600}
+td.l,th.l{text-align:left}
+tr.invalid td{color:#9aa1b1}
+.flag{font-size:11px;padding:0 5px;border-radius:8px;margin-left:3px}
+.flag.bad{background:var(--badbg);color:var(--bad)}.flag.warn{background:var(--warnbg);color:var(--warn)}.flag.ok{background:var(--okbg);color:var(--ok)}
+.gate{padding:8px 10px;border-radius:6px;margin-bottom:10px}
+.gate.ok{background:var(--okbg);color:var(--ok)}.gate.bad{background:var(--badbg);color:var(--bad)}
+.dacs{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media (max-width:560px){.dacs{grid-template-columns:1fr}}
+.dac{border:1px solid var(--line);border-radius:6px;padding:8px}
+.dac h3{margin:0 0 6px;font-size:14px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:1px 10px;font-variant-numeric:tabular-nums}
+.kv span:nth-child(odd){color:var(--mute)}
+.ctl{display:flex;gap:6px;align-items:center;margin-top:8px;flex-wrap:wrap}
+.ctl input[type=number]{width:84px}
+.ctl input[type=range]{flex:1;min-width:120px}
+button{font:inherit;padding:3px 10px;border:1px solid var(--line);border-radius:4px;background:#fff;cursor:pointer}
+button.primary{background:var(--acc);border-color:var(--acc);color:#fff}
+button:disabled{opacity:.45;cursor:not-allowed}
+.msg{min-height:18px;margin-top:6px;font-size:12px}
+.msg.bad{color:var(--bad)}.msg.ok{color:var(--ok)}
+.limits{color:var(--mute);font-size:12px;margin-top:4px}
+#plots canvas{display:block;width:100%;height:96px;border-bottom:1px solid var(--line)}
+.plotbar{display:flex;gap:10px;align-items:center;margin-bottom:6px;flex-wrap:wrap}
+#picker{max-height:150px;overflow:auto;columns:3 160px;font-size:12px;margin-top:6px;border-top:1px solid var(--line);padding-top:6px}
+#picker label{display:block;white-space:nowrap}
+#events{max-height:170px;overflow:auto;font-size:12px;font-family:ui-monospace,Menlo,Consolas,monospace}
+#events div.refused,#events div.error{color:var(--bad)}
+.full{grid-column:1/-1}
+.small{font-size:12px;color:var(--mute)}
+</style>
+</head>
+<body>
+<header>
+  <h1>DAQ Bench</h1>
+  <span id="link" class="pill">connecting</span>
+  <span id="uptime" class="pill">uptime -</span>
+  <span id="frames" class="pill">frames -</span>
+  <span id="net" class="pill">network -</span>
+  <span id="vdda" class="pill">VDDA -</span>
+  <span id="temp" class="pill">MCP -</span>
+  <span style="flex:1"></span>
+  <span id="simctl" hidden><label><input type="checkbox" id="simnet"> simulate CAN traffic</label></span>
+  <button id="rec">Record CSV</button>
+  <span id="recinfo" class="small"></span>
+</header>
+<main>
+  <section>
+    <h2>Live plots</h2>
+    <div class="plotbar">
+      <label>Window <select id="win"><option>10</option><option selected>30</option><option>60</option><option>120</option><option>300</option><option>600</option></select> s</label>
+      <span class="small" id="rate"></span>
+    </div>
+    <div id="plots"></div>
+    <div id="picker"></div>
+  </section>
+  <section>
+    <h2>DAC</h2>
+    <div id="gate" class="gate">-</div>
+    <div class="dacs" id="dacs"></div>
+  </section>
+  <section>
+    <h2>MCP3564R channels</h2>
+    <table id="mcp"><thead><tr><th class="l">Ch</th><th class="l">Input</th><th class="l">State</th><th>Age ms</th><th>Code</th><th>Pin V</th><th>Value</th><th>Calibrated</th></tr></thead><tbody></tbody></table>
+  </section>
+  <section>
+    <h2>STM32 analog</h2>
+    <table id="analog"><thead><tr><th class="l">Value</th><th>Reading</th><th class="l">Unit</th><th class="l">Value</th><th>Reading</th><th class="l">Unit</th></tr></thead><tbody></tbody></table>
+  </section>
+  <section class="full">
+    <h2>Events</h2>
+    <div id="events"></div>
+  </section>
+</main>
+<script>
+"use strict";
+const INITIAL = /*INITIAL*/null;
+const COLORS = ["#2456c9","#c0392b","#1a7f4b","#8e44ad","#d35400","#16a085","#7f8c8d","#b7950b"];
+let state = null, rows = [], lastN = 0;
+let selected = new Set(["mcp0_cal","mcp1_cal","dac0_out","dac0_rb","SAR_IN1","VIN_V"]);
+try { const s = JSON.parse(localStorage.getItem("daqbench.sel") || "null"); if (Array.isArray(s)) selected = new Set(s); } catch (e) {}
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const fmt = (v, d = 4) => v === null || v === undefined ? "-" : Number(v).toFixed(d);
+const limits = () => state && state.info ? {lo: state.info.dac_min_v, hi: state.info.dac_max_v} : null;
+
+function levelError(v) {
+  const L = limits();
+  if (!L) return "No limits from the board yet";
+  if (!Number.isFinite(v)) return "Not a number";
+  if (v < L.lo - 1e-6 || v > L.hi + 1e-6) return `${v} V is outside the board's limit ${L.lo.toFixed(2)}–${L.hi.toFixed(2)} V; not sent`;
+  return null;
+}
+
+async function post(path, body) {
+  const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  let j = {}; try { j = await r.json(); } catch (e) {}
+  return {status: r.status, body: j};
+}
+
+const dacMsg = {};
+function buildDacs() {
+  const host = $("dacs");
+  host.innerHTML = "";
+  for (const c of [0, 1]) {
+    const L = limits() || {lo: 0, hi: 0};
+    const div = document.createElement("div");
+    div.className = "dac";
+    div.innerHTML = `<h3>OUT${c + 1} <span class="small">${c ? "PA5" : "PA4"}</span> <span id="act${c}" class="flag"></span></h3>
+      <div class="kv" id="kv${c}"></div>
+      <div class="ctl">
+        <input type="number" id="num${c}" step="0.001" min="${L.lo}" max="${L.hi}" value="${(Math.round((L.lo + L.hi) / 2 * 100) / 100).toFixed(2)}"> V
+        <input type="range" id="sl${c}" step="0.001" min="${L.lo}" max="${L.hi}">
+      </div>
+      <div class="ctl">
+        <label>lease <input type="number" id="lease${c}" style="width:60px" step="0.5"></label> s
+        <button class="primary" id="set${c}">Set</button><button id="off${c}">Off</button>
+      </div>
+      <div class="limits" id="lim${c}"></div>
+      <div class="msg" id="msg${c}"></div>`;
+    host.appendChild(div);
+    const num = $("num" + c), sl = $("sl" + c);
+    sl.value = num.value;
+    const lease = $("lease" + c);
+    if (state && state.info) { lease.value = state.info.lease_default_ms / 1000; lease.min = state.info.lease_min_ms / 1000; lease.max = state.info.lease_max_ms / 1000; }
+    const validate = () => { const e = levelError(parseFloat(num.value)); if (e) showMsg(c, false, e); else if (dacMsg[c] && dacMsg[c].local) showMsg(c, true, ""); return !e; };
+    num.addEventListener("input", () => { if (Number.isFinite(parseFloat(num.value))) sl.value = num.value; validate(); });
+    sl.addEventListener("input", () => { num.value = Number(sl.value).toFixed(3); validate(); });
+    $("set" + c).addEventListener("click", async () => {
+      const v = parseFloat(num.value);
+      const e = levelError(v);
+      if (e) { showMsg(c, false, e); return; }   // Refused in the page; the server checks again.
+      const ls = parseFloat(lease.value);
+      const body = {channel: c, volts: v};
+      if (Number.isFinite(ls)) body.lease_ms = Math.round(ls * 1000);
+      const r = await post("/api/dac", body);
+      showMsg(c, r.status === 200 && r.body.ok, r.body.message || r.body.error || ("HTTP " + r.status), true);
+      refresh();
+    });
+    $("off" + c).addEventListener("click", async () => {
+      const r = await post("/api/dac_off", {channel: c});
+      showMsg(c, r.status === 200, r.body.message || r.body.error || ("HTTP " + r.status), true);
+      refresh();
+    });
+  }
+}
+function showMsg(c, ok, text, fromServer) {
+  const m = $("msg" + c);
+  m.textContent = text;
+  m.className = "msg " + (ok ? "ok" : "bad");
+  dacMsg[c] = {local: !fromServer};
+}
+
+function renderState() {
+  const s = state; if (!s) return;
+  const st = s.status, info = s.info, sm = s.sample;
+  $("link").textContent = s.error ? "link error" : (s.simulated ? "simulator" : (s.port || "connected"));
+  $("link").className = "pill " + (s.error ? "bad" : "ok");
+  if (s.error) $("link").title = s.error;
+  if (st) {
+    $("uptime").textContent = "uptime " + (st.uptime_ms / 1000).toFixed(1) + " s";
+    $("frames").textContent = `frames ${st.frames_ok} ok / ${st.frames_bad} bad`;
+    $("net").textContent = st.network_up ? "network UP (station owns DAC)" : "network down";
+    $("net").className = "pill " + (st.network_up ? "warn" : "ok");
+    const g = $("gate");
+    g.textContent = st.bench_gate_help;
+    g.className = "gate " + (st.bench_gate === 0 ? "ok" : "bad");
+  }
+  if (info && !info.dac_control) { $("gate").textContent = "This firmware build cannot drive the DAC from the bench (dac_control = 0)."; $("gate").className = "gate bad"; }
+  if (sm) {
+    $("vdda").textContent = "VDDA " + fmt(sm.vdda_v, 3) + " V";
+    $("temp").textContent = "MCP " + fmt(sm.mcp_temp_c, 1) + " °C";
+    const tb = $("mcp").tBodies[0];
+    tb.innerHTML = sm.mcp.map(m => {
+      const fl = (m.valid ? "" : '<span class="flag bad">invalid</span>') + (m.over_high ? '<span class="flag warn">over high</span>' : "") + (m.over_low ? '<span class="flag warn">over low</span>' : "") + (m.valid && !m.over_high && !m.over_low ? '<span class="flag ok">ok</span>' : "");
+      return `<tr class="${m.valid ? "" : "invalid"}"><td class="l">CH${m.channel}</td><td class="l">${esc(m.label)}</td><td class="l">${fl}</td><td>${m.age_ms === null ? "old/never" : m.age_ms}</td><td>${m.code}</td><td>${fmt(m.pin_v, 6)}</td><td>${fmt(m.value, 6)}</td><td>${fmt(m.calibrated, 3)} ${esc(m.unit_name)}</td></tr>`;
+    }).join("");
+    const a = sm.analog, half = Math.ceil(a.length / 2);
+    let h = "";
+    for (let i = 0; i < half; i++) {
+      const x = a[i], y = a[i + half];
+      h += `<tr><td class="l">${esc(x.name)}</td><td>${fmt(x.value, 4)}</td><td class="l">${x.unit}</td>` + (y ? `<td class="l">${esc(y.name)}</td><td>${fmt(y.value, 4)}</td><td class="l">${y.unit}</td>` : "<td></td><td></td><td></td>") + "</tr>";
+    }
+    $("analog").tBodies[0].innerHTML = h;
+  }
+  const gateOk = st && st.bench_gate === 0 && info && info.dac_control;
+  for (const c of [0, 1]) {
+    if (!$("kv" + c)) continue;
+    const d = st ? st.dac[c] : null, hold = s.holds[String(c)];
+    if (d) {
+      $("act" + c).textContent = d.active ? (d.owner === 1 ? "bench" : "station") : "off";
+      $("act" + c).className = "flag " + (d.active ? (d.owner === 1 ? "ok" : "warn") : "");
+      $("kv" + c).innerHTML = [
+        ["owner", d.active ? d.owner_name : "-"], ["off reason", d.active ? "-" : d.off_reason_name],
+        ["setpoint", fmt(d.setpoint_v) + " V"], ["output", fmt(d.output_v) + " V"],
+        ["readback", fmt(d.readback_v) + " V"], ["code", d.code || "-"],
+        ["last bench", (s.result_names[String(d.bench_result)] || d.bench_result) + (d.bench_request_id ? ` (#${d.bench_request_id})` : "")],
+        ["keepalive", hold ? `${fmt(hold.volts, 3)} V, ${hold.sent} sent, lease ${hold.lease_ms} ms` : "none"],
+      ].map(([k, v]) => `<span>${k}</span><span>${esc(v)}</span>`).join("");
+    }
+    if (info) $("lim" + c).textContent = `Board limits (INFO): ${info.dac_min_v.toFixed(2)}–${info.dac_max_v.toFixed(2)} V DC, lease ${info.lease_min_ms / 1000}–${info.lease_max_ms / 1000} s (default ${info.lease_default_ms / 1000} s)`;
+    $("set" + c).disabled = !gateOk;
+    $("set" + c).title = gateOk ? "" : "Bench DAC locked; see the banner above";
+    const m = s.messages[String(c)];
+    if (m && (!dacMsg[c] || !dacMsg[c].local) && $("msg" + c).dataset.t !== String(m.time)) {
+      $("msg" + c).dataset.t = String(m.time);
+      showMsg(c, m.ok, m.message, true);
+    }
+  }
+  $("simctl").hidden = !s.simulated;
+  $("simnet").checked = !!s.sim_network_up;
+  $("rec").textContent = s.recording ? "Stop recording" : "Record CSV";
+  $("recinfo").textContent = s.recording ? `${s.recording.path} (${s.recording.rows} rows)` : "";
+  $("events").innerHTML = s.events.slice().reverse().map(e => `<div class="${esc(e.kind)}">${new Date(e.time * 1000).toLocaleTimeString()} ${esc(e.kind)}: ${esc(e.message)}</div>`).join("");
+  if (info) $("rate").textContent = `stream up to ${info.stream_max_hz} Hz · protocol v${info.protocol_version}`;
+}
+
+function buildPicker() {
+  const p = $("picker");
+  p.innerHTML = state.series.map(s => `<label><input type="checkbox" value="${esc(s.key)}" ${selected.has(s.key) ? "checked" : ""}> ${esc(s.label)}</label>`).join("");
+  p.querySelectorAll("input").forEach(cb => cb.addEventListener("change", () => {
+    if (cb.checked) selected.add(cb.value); else selected.delete(cb.value);
+    try { localStorage.setItem("daqbench.sel", JSON.stringify([...selected])); } catch (e) {}
+    draw();
+  }));
+}
+
+function draw() {
+  if (!state) return;
+  const host = $("plots");
+  const keys = state.series.filter(s => selected.has(s.key));
+  while (host.children.length > keys.length) host.lastChild.remove();
+  while (host.children.length < keys.length) host.appendChild(document.createElement("canvas"));
+  const win = parseFloat($("win").value) * 1000;
+  const tEnd = rows.length ? rows[rows.length - 1].uptime_ms : 0;
+  const vis = rows.filter(r => r.uptime_ms >= tEnd - win);
+  keys.forEach((s, i) => {
+    const cv = host.children[i], dpr = window.devicePixelRatio || 1;
+    const w = cv.clientWidth || 600, h = cv.clientHeight || 96;
+    if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+    const g = cv.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+    const pts = vis.filter(r => r[s.key] !== null && r[s.key] !== undefined);
+    let lo = Infinity, hi = -Infinity;
+    for (const r of pts) { lo = Math.min(lo, r[s.key]); hi = Math.max(hi, r[s.key]); }
+    if (!pts.length) { lo = 0; hi = 1; }
+    if (hi - lo < 1e-9) { const m = Math.max(Math.abs(hi) * 1e-3, 1e-6); lo -= m; hi += m; }
+    const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
+    const L = 64, R = 8, T = 16, B = 6;
+    const X = t => L + (w - L - R) * (1 - (tEnd - t) / win), Y = v => T + (h - T - B) * (hi - v) / (hi - lo);
+    g.strokeStyle = "#e6e9ef"; g.lineWidth = 1;
+    for (let k = 0; k <= 4; k++) { const y = T + (h - T - B) * k / 4; g.beginPath(); g.moveTo(L, y); g.lineTo(w - R, y); g.stroke(); }
+    g.fillStyle = "#677085"; g.font = "11px system-ui,sans-serif"; g.textAlign = "right";
+    g.fillText(hi.toPrecision(5), L - 4, T + 4); g.fillText(lo.toPrecision(5), L - 4, h - B);
+    g.textAlign = "left"; g.fillStyle = COLORS[i % COLORS.length];
+    const last = pts.length ? pts[pts.length - 1][s.key] : null;
+    g.fillText(`${s.label}  ${last === null ? "-" : last.toPrecision(6)}`, L + 4, 12);
+    g.strokeStyle = COLORS[i % COLORS.length]; g.lineWidth = 1.5; g.beginPath();
+    let pen = false, prevT = null;
+    for (const r of vis) {
+      const v = r[s.key];
+      if (v === null || v === undefined || (prevT !== null && r.uptime_ms - prevT > 1500)) { pen = false; }
+      if (v !== null && v !== undefined) { const x = X(r.uptime_ms), y = Y(v); if (pen) g.lineTo(x, y); else g.moveTo(x, y); pen = true; }
+      prevT = r.uptime_ms;
+    }
+    g.stroke();
+  });
+}
+
+function addRows(newRows) {
+  for (const r of newRows) { if (r.n > lastN) { rows.push(r); lastN = r.n; } }
+  const keep = 600 * 1000;
+  if (rows.length) { const t0 = rows[rows.length - 1].uptime_ms - keep; let k = 0; while (k < rows.length && rows[k].uptime_ms < t0) k++; if (k) rows.splice(0, k); }
+}
+
+async function refresh() {
+  try { const r = await fetch("/api/state"); state = await r.json(); renderState(); } catch (e) { $("link").textContent = "UI server unreachable"; $("link").className = "pill bad"; }
+}
+async function pollHistory() {
+  try { const r = await fetch("/api/history?after=" + lastN); const j = await r.json(); if (j.n < lastN) { rows = []; lastN = 0; } addRows(j.rows); draw(); } catch (e) {}
+}
+
+$("rec").addEventListener("click", async () => {
+  const r = await post("/api/record", {action: state && state.recording ? "stop" : "start"});
+  if (r.status !== 200) alert(r.body.error || "recording failed");
+  refresh();
+});
+$("simnet").addEventListener("change", async () => { await post("/api/sim", {network_up: $("simnet").checked}); refresh(); });
+$("win").addEventListener("change", draw);
+window.addEventListener("resize", draw);
+
+function init(s, hist) {
+  state = s; buildDacs(); buildPicker(); renderState();
+  if (hist) addRows(hist.rows);
+  draw();
+}
+if (INITIAL) init(INITIAL.state, INITIAL.history);
+else fetch("/api/state").then(r => r.json()).then(s => init(s, null));
+setInterval(refresh, 500);
+setInterval(pollHistory, 250);
+</script>
+</body>
+</html>
