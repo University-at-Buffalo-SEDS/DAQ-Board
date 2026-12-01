@@ -18,7 +18,9 @@ class Sedsnet9LinkConfigurationTest(unittest.TestCase):
 
     def test_boot_entropy_seeded_once_before_threads(self):
         main = (ROOT / "Core/Src/main.c").read_text()
-        call = "seds_set_boot_entropy(board_boot_entropy(board_recovery_boot_current()));"
+        call = "seds_set_boot_epoch((uint16_t)(boot_generation % 65535U + 1U));"
         self.assertEqual(main.count(call), 1)
+        self.assertEqual(main.count("seds_set_boot_entropy(board_boot_entropy(boot_generation));"), 1)
         self.assertLess(main.index("board_recovery_boot_generation();"), main.index(call))
+        self.assertIn('set(SEDSNET_ENV_RX_REPLAY_WINDOW "256"', (ROOT / "CMakeLists.txt").read_text())
         self.assertLess(main.index(call), main.index("MX_ThreadX_Init();"))

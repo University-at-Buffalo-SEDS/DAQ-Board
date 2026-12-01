@@ -163,9 +163,18 @@ int main(void)
   /* Establish recovery identity before cached state restore and control tasks. */
   (void)board_recovery_boot_generation();
 #ifdef TELEMETRY_ENABLED
-  /* SEDSnet 9: a new boot epoch for this boot's routers, from the boot
-   * generation just incremented (board_boot_entropy.h). Before any router. */
-  seds_set_boot_entropy(board_boot_entropy(board_recovery_boot_current()));
+  /* SEDSnet 10: this boot's routers get an epoch different from the
+   * previous boot's, from the boot generation just incremented and
+   * persisted (board_recovery_boot_generation). Generation 0 means the
+   * store could not be written: fall back to boot entropy
+   * (board_boot_entropy.h). Before any router. */
+  {
+    const uint64_t boot_generation = board_recovery_boot_current();
+    if (boot_generation != 0U)
+      seds_set_boot_epoch((uint16_t)(boot_generation % 65535U + 1U));
+    else
+      seds_set_boot_entropy(board_boot_entropy(boot_generation));
+  }
 #endif
   (void)board_recovery_floor_prime_boot(); /* Cached failure stays queryable/inhibited. */
   board_commissioning_probe_boot();
