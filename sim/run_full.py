@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 SIMULATOR_REPOSITORY = (
     "https://github.com/University-at-Buffalo-SEDS/FirmwareSimulator.git"
 )
-SIMULATOR_INTERFACE_VERSION = "0.4.15"
+SIMULATOR_INTERFACE_VERSION = "0.4.17"
 # local-dev-v<version> images are rebuilt from changing FirmwareSimulator
 # sources under one tag. Refuse an image whose simulator predates the revision
 # this board's layout needs: 12f3b71 (framed probe samples, which host load
@@ -938,7 +938,12 @@ def run_network_simulation(
             {"name": "flight applied the 1-0-1 GroundStation underglow sequence", "node": "flight", "probe": "underglow_updates", "minimum": 3},
             {"name": "rf persisted the final underglow state", "node": "rf", "probe": "underglow_persist_writes", "minimum": 1},
             {"name": "power persisted the final underglow state", "node": "power", "probe": "underglow_persist_writes", "minimum": 1},
-            {"name": "flight persisted the final underglow state", "node": "flight", "probe": "underglow_persist_writes", "minimum": 1},
+            # The Flight Computer writes a cosmetic setting to flash only once it
+            # has held for 30 s (FlightComputer26 av_bay_underglow.c and
+            # flight_buzzer.c, *_PERSIST_SETTLE_MS), longer than this stage's
+            # default window after the last round; only the soak observes it.
+            *([{"name": "flight persisted the final underglow state", "node": "flight", "probe": "underglow_persist_writes", "minimum": 1}]
+              if ultra_soak else []),
             {"name": "rf restored underglow from retained flash after reset", "node": "rf", "probe": "underglow_persist_restores", "minimum": 1},
             {"name": "power restored underglow from retained flash after reset", "node": "power", "probe": "underglow_persist_restores", "minimum": 1},
             {"name": "flight restored underglow from retained flash after reset", "node": "flight", "probe": "underglow_persist_restores", "minimum": 1},
@@ -946,7 +951,8 @@ def run_network_simulation(
             {"name": "power persistence remained healthy", "node": "power", "probe": "underglow_persist_errors", "maximum": 0},
             {"name": "flight persistence remained healthy", "node": "flight", "probe": "underglow_persist_errors", "maximum": 0},
             {"name": "flight applied GroundStation buzzer variable", "node": "flight", "probe": "flight_buzzer_updates", "minimum": 3},
-            {"name": "flight persisted the final buzzer state", "node": "flight", "probe": "flight_buzzer_persist_writes", "minimum": 1},
+            *([{"name": "flight persisted the final buzzer state", "node": "flight", "probe": "flight_buzzer_persist_writes", "minimum": 1}]
+              if ultra_soak else []),
             {"name": "flight restored buzzer state from retained flash after reset", "node": "flight", "probe": "flight_buzzer_persist_restores", "minimum": 1},
             {"name": "flight buzzer persistence remained healthy", "node": "flight", "probe": "flight_buzzer_persist_errors", "maximum": 0},
             {"name": "flight restored buzzer before network resync", "node": "flight", "probe": "flight_buzzer_boot_restore_valid", "minimum": 1, "maximum": 1},
@@ -958,7 +964,7 @@ def run_network_simulation(
             {"name": "Flight Computer accepted the routed command", "node": "flight", "probe": "network_flight_commands_accepted", "minimum": 1},
             {"name": "Flight Computer recovery task dequeued commands", "node": "flight", "probe": "recovery_commands_dequeued", "minimum": 1},
             {"name": "Flight Computer recovery task executed the routed command", "node": "flight", "probe": "network_flight_commands_processed", "minimum": 1},
-            {"name": "Flight Computer received the expected command id", "node": "flight", "probe": "last_network_flight_command_id", "minimum": 14, "maximum": 14},
+            {"name": "Flight Computer received the expected command id (GS FcSdRetry, byte 33)", "node": "flight", "probe": "last_network_flight_command_id", "minimum": 33, "maximum": 33},
             *(
                 [
                     {
@@ -1094,7 +1100,7 @@ def run_network_simulation(
              "contains": "full-bay valve ACK latency within bound"},
             {"name": "GroundStation routed a Flight Computer command",
              "node": "groundstation",
-             "contains": "full-bay Flight Computer command queued: 14"},
+             "contains": "full-bay Flight Computer command queued: 33"},
             {"name": "RF GPS telemetry completed the return path",
              "node": "groundstation",
              "contains": "full-bay RF GPS 1 Hz stream reached GroundStation"},
@@ -1104,9 +1110,20 @@ def run_network_simulation(
             {"name": "Flight barometer completed the 5 Hz return path",
              "node": "groundstation",
              "contains": "full-bay Flight barometer 5 Hz stream reached GroundStation"},
-            {"name": "Power telemetry completed the return path at its five-second cadence",
+            # Power reports every 5 s; two reports a cadence apart do not
+            # reliably reach the station inside the short window, so the
+            # cadence is checked by the soak (as RFBoard26 does).
+            {"name": (
+                 "Power telemetry maintained its five-second cadence"
+                 if ultra_soak
+                 else "Power telemetry completed the return path"
+             ),
              "node": "groundstation",
-             "contains": "full-bay Power 5-second stream reached GroundStation"},
+             "contains": (
+                 "full-bay Power 5-second stream reached GroundStation"
+                 if ultra_soak
+                 else "full-bay Power telemetry reached GroundStation"
+             )},
             {"name":"Valve battery reports remain fresh", "node":"groundstation",
              "contains":"full-bay Valve battery 1 Hz stream reached GroundStation"},
             {"name":"Valve current reports remain fresh", "node":"groundstation",
