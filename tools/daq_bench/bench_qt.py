@@ -532,7 +532,8 @@ class DacBox(QtWidgets.QGroupBox):
     off_requested = QtCore.Signal(int)
 
     def __init__(self, channel: int) -> None:
-        super().__init__(f"OUT{channel + 1}  ({'PA5' if channel else 'PA4'})")
+        super().__init__(f"{P.dac_name(channel)}  (P10 pin {P.DAC_OUTPUTS[channel].p10_pin}, "
+                         f"{P.DAC_OUTPUTS[channel].mcu_pin})")
         self.channel = channel
         lay = QtWidgets.QVBoxLayout(self)
         self.flag = _label("off", name="pill")

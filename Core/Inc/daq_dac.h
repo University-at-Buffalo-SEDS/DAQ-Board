@@ -11,7 +11,8 @@ extern "C" {
 #include <stdint.h>
 
 /* DAC1 signal generator for ADC loopback validation (see docs/dac-validation.md).
- * OUT1 = PA4 (U19C, P10 pin 2), OUT2 = PA5 (U19B, P10 pin 5). Off at boot; only
+ * Channel c is BOARD output OUTc+1: OUT1 = P10 pin 5 (PA5, DAC1 OUT2, U19B),
+ * OUT2 = P10 pin 2 (PA4, DAC1 OUT1, U19C); daq_dac_map.h. Off at boot; only
  * GroundStation commands drive it, only in Startup/Idle, and only while the
  * station keeps its lease alive. */
 

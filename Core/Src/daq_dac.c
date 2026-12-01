@@ -3,6 +3,7 @@
 #include "daq_adc1.h"
 #include "daq_adc4.h"
 #include "daq_dac_control.h"
+#include "daq_dac_map.h"
 #include "daq_log_time.h"
 #include "flight_state_cache.h"
 #include "main.h"
@@ -19,17 +20,25 @@
 
 extern DAC_HandleTypeDef hdac1;
 
-/* Channel c uses DAC1 OUTc+1, a dedicated trigger timer and a GPDMA channel
- * left free by CubeMX (channels 0..3 belong to SPI2/ADC). The DMA re-reads
- * its own self-linked list item, so the table repeats without interrupts.
- * Tables hold 16-bit codes; the GPDMA zero-pads each to the 32-bit DHR12Rx
- * write (SDW half-word, DDW word, PAM right-aligned), halving table RAM. */
+/* Index c everywhere in this file (and on every interface) is the BOARD
+ * output, OUTc+1. The tables below are indexed by the MCU channel instead,
+ * m = mcu(c) = daq_dac_mcu_channel(c) - 1 (daq_dac_map.h, the only place the
+ * board-to-MCU mapping lives; OUT1 = PA5 = DAC1 OUT2, OUT2 = PA4 = DAC1 OUT1).
+ * Each MCU channel has a dedicated trigger timer (TIM7 for DAC1 OUT1/PA4,
+ * TIM15 for DAC1 OUT2/PA5) and a GPDMA channel left free by CubeMX (channels
+ * 0..3 belong to SPI2/ADC). The DMA re-reads its own self-linked list item, so
+ * the table repeats without interrupts. Tables hold 16-bit codes; the GPDMA
+ * zero-pads each to the 32-bit DHR12Rx write (SDW half-word, DDW word, PAM
+ * right-aligned), halving table RAM. */
 static DMA_Channel_TypeDef *const k_dma[DAQ_DAC_CHANNELS] = {GPDMA1_Channel10, GPDMA1_Channel11};
 static TIM_TypeDef *const k_tim[DAQ_DAC_CHANNELS] = {TIM7, TIM15};
 static const uint32_t k_trigger[DAQ_DAC_CHANNELS] = {DAC_TRIGGER_T7_TRGO, DAC_TRIGGER_T15_TRGO};
 static const uint32_t k_hal_channel[DAQ_DAC_CHANNELS] = {DAC_CHANNEL_1, DAC_CHANNEL_2};
 static const uint32_t k_request[DAQ_DAC_CHANNELS] = {GPDMA1_REQUEST_DAC1_CH1, GPDMA1_REQUEST_DAC1_CH2};
 static const uint32_t k_adc_channel[DAQ_DAC_CHANNELS] = {ADC_CHANNEL_DAC1CH1_ADC4, ADC_CHANNEL_DAC1CH2_ADC4};
+
+/* MCU table index (0 = DAC1 OUT1/PA4, 1 = DAC1 OUT2/PA5) of board output c. */
+static inline unsigned mcu(unsigned c) { return daq_dac_mcu_channel(c) - 1U; }
 
 #define DAQ_DAC_SERVICE_PERIOD_MS 50U
 #define DAQ_DAC_STATUS_IDLE_MS 1000U
@@ -107,10 +116,11 @@ static inline uint32_t dac_lock(void)
 
 static inline void dac_unlock(uint32_t previous) { __set_BASEPRI(previous); }
 
-static uint32_t timer_clock_hz(unsigned c)
+/* Kernel clock of MCU channel m's timer: TIM7 on APB1, TIM15 on APB2. */
+static uint32_t timer_clock_hz(unsigned m)
 {
-  const uint32_t pclk = c == 0U ? HAL_RCC_GetPCLK1Freq() : HAL_RCC_GetPCLK2Freq();
-  const uint32_t pre = c == 0U ? ((RCC->CFGR2 & RCC_CFGR2_PPRE1) >> RCC_CFGR2_PPRE1_Pos)
+  const uint32_t pclk = m == 0U ? HAL_RCC_GetPCLK1Freq() : HAL_RCC_GetPCLK2Freq();
+  const uint32_t pre = m == 0U ? ((RCC->CFGR2 & RCC_CFGR2_PPRE1) >> RCC_CFGR2_PPRE1_Pos)
                                : ((RCC->CFGR2 & RCC_CFGR2_PPRE2) >> RCC_CFGR2_PPRE2_Pos);
   /* APB prescaler 1 clocks the timers at PCLK, otherwise at twice PCLK. */
   return pre < 4U ? pclk : 2U * pclk;
@@ -120,11 +130,12 @@ static uint32_t timer_clock_hz(unsigned c)
  * pin in high impedance; the board's 1 M pulldown takes the buffer input to 0 V. */
 static void hw_stop(unsigned c)
 {
-  const uint32_t shift = c == 0U ? 0U : 16U;
+  const unsigned m = mcu(c);
+  const uint32_t shift = m == 0U ? 0U : 16U;
   const uint32_t mask = dac_lock();
-  if (g_hw_active & (1U << c)) k_tim[c]->CR1 &= ~TIM_CR1_CEN;
+  if (g_hw_active & (1U << c)) k_tim[m]->CR1 &= ~TIM_CR1_CEN;
   DAC1->CR &= ~((DAC_CR_EN1 | DAC_CR_DMAEN1 | DAC_CR_TEN1 | DAC_CR_TSEL1) << shift);
-  DMA_Channel_TypeDef *dma = k_dma[c];
+  DMA_Channel_TypeDef *dma = k_dma[m];
   if (dma->CCR & DMA_CCR_EN) {
     dma->CCR |= DMA_CCR_SUSP;
     /* Timer and DMAEN are already off, so no request is in flight and the
@@ -158,6 +169,7 @@ static int guard_table(unsigned c, uint16_t *codes, uint16_t n)
 
 static bool hw_start(unsigned c, daq_dac_plan_t *plan, uint16_t *src)
 {
+  const unsigned m = mcu(c);
   hw_stop(c);
   if (!g_hw_ready || plan->samples == 0U || plan->samples > DAQ_DAC_ARB_LEN_MAX) return false;
   const int guarded = guard_table(c, src, plan->samples);
@@ -169,17 +181,17 @@ static bool hw_start(unsigned c, daq_dac_plan_t *plan, uint16_t *src)
   config.DAC_DMADoubleDataMode = DISABLE;
   config.DAC_SignedFormat = DISABLE;
   config.DAC_SampleAndHold = DAC_SAMPLEANDHOLD_DISABLE;
-  config.DAC_Trigger = plan->samples > 1U ? k_trigger[c] : DAC_TRIGGER_NONE;
+  config.DAC_Trigger = plan->samples > 1U ? k_trigger[m] : DAC_TRIGGER_NONE;
   config.DAC_OutputBuffer = DAC_OUTPUTBUFFER_ENABLE;
   config.DAC_ConnectOnChipPeripheral = DAC_CHIPCONNECT_BOTH; /* Pin and ADC4 readback. */
   config.DAC_UserTrimming = DAC_TRIMMING_FACTORY;
   config.DAC_AutonomousMode = DAC_AUTONOMOUS_MODE_DISABLE;
-  if (HAL_DAC_ConfigChannel(&hdac1, &config, k_hal_channel[c]) != HAL_OK) return false;
-  if (HAL_DAC_SetValue(&hdac1, k_hal_channel[c], DAC_ALIGN_12B_R, src[0]) != HAL_OK) return false;
+  if (HAL_DAC_ConfigChannel(&hdac1, &config, k_hal_channel[m]) != HAL_OK) return false;
+  if (HAL_DAC_SetValue(&hdac1, k_hal_channel[m], DAC_ALIGN_12B_R, src[0]) != HAL_OK) return false;
 
   if (plan->samples > 1U) {
-    TIM_TypeDef *tim = k_tim[c];
-    if (c == 0U) __HAL_RCC_TIM7_CLK_ENABLE(); else __HAL_RCC_TIM15_CLK_ENABLE();
+    TIM_TypeDef *tim = k_tim[m];
+    if (m == 0U) __HAL_RCC_TIM7_CLK_ENABLE(); else __HAL_RCC_TIM15_CLK_ENABLE();
     tim->CR1 = TIM_CR1_ARPE; /* A chirp retune lands on an update event. */
     tim->PSC = plan->psc;
     tim->ARR = plan->arr;
@@ -187,7 +199,7 @@ static bool hw_start(unsigned c, daq_dac_plan_t *plan, uint16_t *src)
     tim->EGR = TIM_EGR_UG;
     tim->SR = 0U;
 
-    DMA_Channel_TypeDef *dma = k_dma[c];
+    DMA_Channel_TypeDef *dma = k_dma[m];
     const uint32_t bytes = (uint32_t)plan->samples * sizeof(uint16_t);
     const uint32_t node = (uint32_t)(uintptr_t)g_lli[c];
     g_lli[c][0] = bytes;
@@ -197,15 +209,15 @@ static bool hw_start(unsigned c, daq_dac_plan_t *plan, uint16_t *src)
     dma->CFCR = DAQ_DAC_DMA_FLAGS;
     dma->CLBAR = node & 0xFFFF0000U;
     dma->CTR1 = DMA_CTR1_SINC | (1U << DMA_CTR1_SDW_LOG2_Pos) | (2U << DMA_CTR1_DDW_LOG2_Pos);
-    dma->CTR2 = (k_request[c] << DMA_CTR2_REQSEL_Pos) | DMA_CTR2_DREQ;
+    dma->CTR2 = (k_request[m] << DMA_CTR2_REQSEL_Pos) | DMA_CTR2_DREQ;
     dma->CBR1 = bytes;
     dma->CSAR = (uint32_t)(uintptr_t)src;
-    dma->CDAR = (uint32_t)(uintptr_t)(c == 0U ? &DAC1->DHR12R1 : &DAC1->DHR12R2);
+    dma->CDAR = (uint32_t)(uintptr_t)(m == 0U ? &DAC1->DHR12R1 : &DAC1->DHR12R2);
     dma->CLLR = g_lli[c][2];
     dma->CCR = DMA_CCR_EN;
-    DAC1->CR |= DAC_CR_DMAEN1 << (c == 0U ? 0U : 16U);
+    DAC1->CR |= DAC_CR_DMAEN1 << (m == 0U ? 0U : 16U);
   }
-  if (HAL_DAC_Start(&hdac1, k_hal_channel[c]) != HAL_OK) { hw_stop(c); return false; }
+  if (HAL_DAC_Start(&hdac1, k_hal_channel[m]) != HAL_OK) { hw_stop(c); return false; }
 
   /* An abort or flight-state change that raced this start wins: it already
    * stopped the hardware, or it stops it before the timer runs. */
@@ -214,7 +226,7 @@ static bool hw_start(unsigned c, daq_dac_plan_t *plan, uint16_t *src)
   if (!killed) {
     g_hw_active |= (uint8_t)(1U << c);
     g_play_len[c] = plan->samples;
-    if (plan->samples > 1U) k_tim[c]->CR1 |= TIM_CR1_CEN;
+    if (plan->samples > 1U) k_tim[m]->CR1 |= TIM_CR1_CEN;
   }
   dac_unlock(mask);
   if (killed) hw_stop(c);
@@ -239,11 +251,11 @@ UINT daq_dac_sample(daq_dac_sample_t *sample, uint8_t read_back)
   if (sample == NULL) return TX_PTR_ERROR;
   for (unsigned c = 0U; c < DAQ_DAC_CHANNELS; ++c) {
     if ((g_hw_active & (1U << c)) == 0U) { sample->analog_outputs_v[c] = NAN; continue; }
-    const float output = daq_dac_code_to_volts(HAL_DAC_GetValue(&hdac1, k_hal_channel[c]));
+    const float output = daq_dac_code_to_volts(HAL_DAC_GetValue(&hdac1, k_hal_channel[mcu(c)]));
     sample->analog_outputs_v[c] = output;
     if (!read_back) continue;
     float readback = NAN;
-    const bool ok = daq_adc4_read_internal(k_adc_channel[c], &readback) == TX_SUCCESS;
+    const bool ok = daq_adc4_read_internal(k_adc_channel[mcu(c)], &readback) == TX_SUCCESS;
     g_readback_ok = ok ? 1U : 0U;
     /* Store only while still active, so a concurrent stop leaves NaN. */
     const uint32_t mask = dac_lock();
@@ -364,7 +376,7 @@ static void apply_actions(const uint8_t actions[DAQ_DAC_CHANNELS], uint32_t now_
     else if (actions[c] == DAQ_DAC_ACTION_START) {
       daq_dac_plan_t plan;
       const daq_dac_config_t *cfg = &g_ctrl.ch[c].config;
-      const bool planned = daq_dac_plan(cfg, timer_clock_hz(c), &plan, g_table[c], &g_tab) == 0;
+      const bool planned = daq_dac_plan(cfg, timer_clock_hz(mcu(c)), &plan, g_table[c], &g_tab) == 0;
       uint16_t *src = g_table[c];
       g_chirp_start_ms[c] = now_ms;
       const bool ok = planned && hw_start(c, &plan, src);
@@ -460,7 +472,7 @@ static void reguard_outputs(void)
     g_guard_hi[c] = hi;
     const uint32_t clamped = daq_dac_guard_codes(g_table[c], n, lo, hi);
     g_daq_dac_guard_clamps += clamped;
-    if (clamped != 0U && n == 1U) (void)HAL_DAC_SetValue(&hdac1, k_hal_channel[c], DAC_ALIGN_12B_R, g_table[c][0]);
+    if (clamped != 0U && n == 1U) (void)HAL_DAC_SetValue(&hdac1, k_hal_channel[mcu(c)], DAC_ALIGN_12B_R, g_table[c][0]);
   }
 }
 
@@ -495,11 +507,11 @@ static void retune_chirps(uint32_t now_ms)
     if (!ch->active || ch->config.waveform != DAQ_DAC_WAVE_CHIRP || (g_hw_active & (1U << c)) == 0U) continue;
     uint16_t psc, arr;
     float actual;
-    if (daq_dac_chirp_retune(&ch->config, ch->samples, timer_clock_hz(c),
+    if (daq_dac_chirp_retune(&ch->config, ch->samples, timer_clock_hz(mcu(c)),
                              now_ms - g_chirp_start_ms[c], &psc, &arr, &actual) != 0)
       continue;
-    k_tim[c]->PSC = psc;
-    k_tim[c]->ARR = arr;
+    k_tim[mcu(c)]->PSC = psc;
+    k_tim[mcu(c)]->ARR = arr;
     ch->actual_frequency_hz = actual;
     ch->update_hz = actual * (float)ch->samples;
   }

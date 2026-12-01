@@ -362,9 +362,13 @@ static void tick(void){now+=50;daq_dac_service(now);}
 static void send(uint8_t ch,uint8_t en,uint8_t wave,float amp,float off,float f,uint32_t seq){
   daq_dac_command_t k={.channel=ch,.enable=en,.waveform=wave,.amplitude_v=amp,.offset_v=off,.frequency_hz=f,.steps=4,.dwell_ms=100,.lease_ms=1000,.sequence=seq};
   uint8_t b[48];daq_dac_command_encode(&k,b);daq_dac_submit_command(b,48);}
-static int on(unsigned c){return (mock_dac.CR&(DAC_CR_EN1<<(c?16:0)))!=0;}
-static int dma_on(unsigned c){return (mock_dma[c].CCR&DMA_CCR_EN)!=0;}
-static int tim_on(unsigned c){return (mock_tim[c].CR1&TIM_CR1_CEN)!=0;}
+/* Board output c -> MCU DAC1 channel index, written out independently of
+ * daq_dac_map.h: OUT1 (c=0) is PA5 = DAC1 OUT2 (CR bits 16+, TIM15, GPDMA11),
+ * OUT2 (c=1) is PA4 = DAC1 OUT1 (CR bits 0+, TIM7, GPDMA10). */
+static unsigned M(unsigned c){return c==0?1u:0u;}
+static int on(unsigned c){return (mock_dac.CR&(DAC_CR_EN1<<(M(c)?16:0)))!=0;}
+static int dma_on(unsigned c){return (mock_dma[M(c)].CCR&DMA_CCR_EN)!=0;}
+static int tim_on(unsigned c){return (mock_tim[M(c)].CR1&TIM_CR1_CEN)!=0;}
 static void all_off(void){assert(!on(0)&&!on(1)&&!dma_on(0)&&!dma_on(1)&&!tim_on(0)&&!tim_on(1));}
 static SedsPacketView fstate(uint8_t *v){SedsPacketView p={.ty=SEDS_DT_FLIGHT_STATE,.payload=v,.payload_len=1};return p;}
 int main(void){
@@ -373,22 +377,29 @@ int main(void){
   assert(daq_dac_init()==TX_SUCCESS); all_off(); assert(!mock_primask);
   tick(); assert(statuses==1&&last_status[8]==0&&last_status[60]==0&&g_daq_dac_active_mask==0);
   daq_dac_sample_t s; assert(daq_dac_sample(&s,1)==TX_SUCCESS&&isnan(s.analog_outputs_v[0])&&isnan(s.analog_outputs_v[1]));
-  /* Sine on channel 0: TIM7 trigger, self-linked circular DMA into DHR12R1. */
+  /* Sine on board OUT1 (channel 0) = PA5, DAC1 OUT2: TIM15 trigger,
+   * self-linked circular DMA (GPDMA11, request DAC1_CH2) into DHR12R2. */
   send(0,1,DAQ_DAC_WAVE_SINE,0.25f,0.75f,10.0f,1); tick();
-  assert(on(0)&&dma_on(0)&&tim_on(0)&&!on(1)&&config_trigger[0]==DAC_TRIGGER_T7_TRGO&&g_daq_dac_active_mask==1);
-  assert(mock_dma[0].CDAR==(uint32_t)(uintptr_t)&mock_dac.DHR12R1&&mock_dma[0].CBR1==256*2&&mock_dma[0].CTR2==(2u|DMA_CTR2_DREQ));
-  assert((mock_dma[0].CLLR&(DMA_CLLR_ULL|DMA_CLLR_USA|DMA_CLLR_UB1))==(DMA_CLLR_ULL|DMA_CLLR_USA|DMA_CLLR_UB1));
-  assert((mock_dac.CR&DAC_CR_DMAEN1)&&(mock_tim[0].PSC+1)*(mock_tim[0].ARR+1)==62500u&&(mock_tim[0].CR1&TIM_CR1_ARPE)&&mock_dma[0].CTR1==(DMA_CTR1_SINC|(1u<<DMA_CTR1_SDW_LOG2_Pos)|(2u<<DMA_CTR1_DDW_LOG2_Pos)));
+  assert(on(0)&&dma_on(0)&&tim_on(0)&&!on(1)&&config_trigger[1]==DAC_TRIGGER_T15_TRGO&&g_daq_dac_active_mask==1);
+  assert((mock_dac.CR&DAC_CR_EN1<<16)&&!(mock_dac.CR&DAC_CR_EN1)&&!(mock_dma[0].CCR&DMA_CCR_EN)&&!(mock_tim[0].CR1&TIM_CR1_CEN));
+  assert(mock_dma[1].CDAR==(uint32_t)(uintptr_t)&mock_dac.DHR12R2&&mock_dma[1].CBR1==256*2&&mock_dma[1].CTR2==(3u|DMA_CTR2_DREQ));
+  assert((mock_dma[1].CLLR&(DMA_CLLR_ULL|DMA_CLLR_USA|DMA_CLLR_UB1))==(DMA_CLLR_ULL|DMA_CLLR_USA|DMA_CLLR_UB1));
+  assert((mock_dac.CR&(DAC_CR_DMAEN1<<16))&&!(mock_dac.CR&DAC_CR_DMAEN1)&&(mock_tim[1].PSC+1)*(mock_tim[1].ARR+1)==62500u&&(mock_tim[1].CR1&TIM_CR1_ARPE)&&mock_dma[1].CTR1==(DMA_CTR1_SINC|(1u<<DMA_CTR1_SDW_LOG2_Pos)|(2u<<DMA_CTR1_DDW_LOG2_Pos)));
   assert(last_status[8]==1&&last_status[9]==DAQ_DAC_WAVE_SINE&&rows>=10);
   assert(daq_dac_sample(&s,1)==TX_SUCCESS&&fabsf(s.analog_outputs_v[0]-0.75f)<0.002f);
-  /* Active status every 200 ms carries the ADC4 internal readback. */
+  /* Active status every 200 ms carries the ADC4 internal readback of the
+   * same MCU output: OUT1's is DAC1CH2 (2.02 in this mock), never DAC1CH1. */
   {unsigned before=statuses;for(int i=0;i<4;i++)tick();assert(statuses==before+1);
-   float rb;memcpy(&rb,last_status+8+32,4);assert(rb==1.01f);}
+   float rb;memcpy(&rb,last_status+8+32,4);assert(rb==2.02f);}
   /* Identical keepalive does not restart the waveform. */
   unsigned starts=start_calls; send(0,1,DAQ_DAC_WAVE_SINE,0.25f,0.75f,10.0f,1); tick(); assert(start_calls==starts&&on(0));
-  /* DC on channel 1 without a timer. */
+  /* DC on board OUT2 (channel 1) = PA4, DAC1 OUT1, without a timer; its
+   * readback is DAC1CH1. */
   send(1,1,DAQ_DAC_WAVE_DC,0,0.5f,0,2); tick();
-  assert(on(1)&&!dma_on(1)&&!tim_on(1)&&config_trigger[1]==DAC_TRIGGER_NONE&&g_daq_dac_active_mask==3);
+  assert(on(1)&&!dma_on(1)&&!tim_on(1)&&config_trigger[0]==DAC_TRIGGER_NONE&&g_daq_dac_active_mask==3);
+  assert((mock_dac.CR&DAC_CR_EN1)&&mock_dac.DHR12R1!=0);
+  assert(daq_dac_sample(&s,1)==TX_SUCCESS);
+  {for(int i=0;i<4;i++)tick();float rb0,rb1;memcpy(&rb0,last_status+8+32,4);memcpy(&rb1,last_status+60+32,4);assert(rb0==2.02f&&rb1==1.01f);}
   /* Lease expiry (no keepalive) turns both off. */
   for(int i=0;i<25;i++)tick();
   all_off(); assert(last_status[8+4]==DAQ_DAC_OFF_LEASE&&last_status[60+4]==DAQ_DAC_OFF_LEASE&&g_daq_dac_active_mask==0);
@@ -487,6 +498,27 @@ class WiringContractTests(unittest.TestCase):
         # The ABORT type must keep reaching the DAQ's SD_CARD endpoint.
         self.assertIn('FillSdCard', schema['ABORT']['endpoints'])
         self.assertIn('FillSdCard', schema['FLIGHT_STATE']['endpoints'])
+
+    def test_board_output_map_follows_the_schematic(self):
+        # Schematic rev A crosses the P10 nets: OUT1 is P10 pin 5 (net
+        # DAC1_OUT) driven from PA5 = DAC1 OUT2; OUT2 is pin 2 from PA4.
+        header = (ROOT / 'Core/Inc/daq_dac_map.h').read_text()
+        rows = re.findall(r'\{\.mcu_channel = (\d)U, \.mcu_pin = (\d)U, \.p10_pin = (\d)U\}', header)
+        self.assertEqual(rows, [('2', '5', '5'), ('1', '4', '2')])
+        run_c(self, r'''
+#include <assert.h>
+#include "daq_dac_map.h"
+int main(void){assert(daq_dac_mcu_channel(0)==2&&daq_dac_mcu_channel(1)==1);return 0;}
+''', [ROOT / 'Core/Inc'])
+        # daq_dac.c is the only translator: every per-MCU table is indexed
+        # through mcu(c), never by the board index directly.
+        source = (ROOT / 'Core/Src/daq_dac.c').read_text()
+        for table in ('k_dma', 'k_tim', 'k_trigger', 'k_hal_channel', 'k_request', 'k_adc_channel'):
+            self.assertIsNone(re.search(table + r'\[c\]', source), table)
+        self.assertNotIn('daq_dac_map.h', (ROOT / 'Core/Src/daq_dac_control.c').read_text())
+        doc = (ROOT / 'docs/dac-validation.md').read_text()
+        self.assertIn('| OUT1 | 5 | `DAC1_OUT` | U19B | PA5 | DAC1 OUT2 |', doc)
+        self.assertIn('| OUT2 | 2 | `DAC2_OUT` | U19C | PA4 | DAC1 OUT1 |', doc)
 
     def test_ram_cost_stays_small(self):
         # 2 x 512 play codes + a 512-sample uploaded shape, 16 bits each: 3 KiB.

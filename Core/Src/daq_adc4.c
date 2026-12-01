@@ -17,6 +17,33 @@ static const uint32_t g_adc4_channels[DAQ_ADC4_CHANNEL_COUNT] = {
 
 static uint8_t g_adc4_calibrated = 0U;
 
+/* Both DAC1 outputs share ADC4 channel 21 on STM32U575/585 silicon after
+ * rev A; ADC4_OR bit 0 (ADC_OR_CHN0SEL, RM0456 ADC4_OR) selects DAC1 OUT2
+ * when set and DAC1 OUT1 when clear. The vendored HAL_ADC_ConfigChannel only
+ * ever SETS it (for DAC1CH2, only when HAL_GetREVID() == REV_ID_B and only
+ * while the ADC4 VREFINT path is off) and never clears it, so after the first
+ * OUT2 conversion every OUT1 readback converted OUT2 (or, on a revision the
+ * HAL skips, both read OUT1). Select it explicitly before every conversion.
+ * Rev A (REV_ID_A) is left alone, as in the HAL: there the outputs are on
+ * separate channels 20/21 (HAL_ADC_ConfigChannel remaps them) and the same
+ * bit selects VCORE instead. Writable with ADSTART = 0, as here: every
+ * conversion is stopped before the next is configured. */
+static void daq_adc4_select_dac_output(uint32_t channel)
+{
+  if (HAL_GetREVID() == REV_ID_A)
+  {
+    return;
+  }
+  if (channel == ADC_CHANNEL_DAC1CH2_ADC4)
+  {
+    SET_BIT(hadc4.Instance->OR, ADC_OR_CHN0SEL);
+  }
+  else if (channel == ADC_CHANNEL_DAC1CH1_ADC4)
+  {
+    CLEAR_BIT(hadc4.Instance->OR, ADC_OR_CHN0SEL);
+  }
+}
+
 static HAL_StatusTypeDef daq_adc4_read_raw(uint32_t channel, uint32_t *raw)
 {
   ADC_ChannelConfTypeDef cfg = {0};
@@ -35,6 +62,7 @@ static HAL_StatusTypeDef daq_adc4_read_raw(uint32_t channel, uint32_t *raw)
   {
     return HAL_ERROR;
   }
+  daq_adc4_select_dac_output(channel);
 
   if (HAL_ADC_Start(&hadc4) != HAL_OK)
   {

@@ -146,7 +146,10 @@ Scalar rows (value in `value`), written every 100 ms: `adc1_aux_v`,
 `isense2_a`, `vmon_v`, `imon_v`, `analog_out_1_v`, `analog_out_2_v`,
 `kg1000_window_code`, `kg1000_window_v`, `mcp3564r_temp_c`,
 `kg50_window_v`. The `kg*_window_*` rows are the mean of the conversions
-drained in one acquisition cycle.
+drained in one acquisition cycle. `analog_out_N_v` and the `dac_chN_*` rows
+are numbered by board DAC output: N = 1 is OUT1 (P10 pin 5, PA5), N = 2 is
+OUT2 (P10 pin 2, PA4); logs from firmware before 2026-12-01 used the MCU
+channel (N = 1 was PA4).
 `valve_pressure_psi` carries VB OX-tank pressure (ADC code and psi).
 
 The SEDSnet `KG1000`/`KG50` values are not stored separately. Each one is the

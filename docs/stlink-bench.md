@@ -91,7 +91,7 @@ Builds without telemetry or without the CAN transport report
 `dac_control = 0` and answer every SET_DAC with result `0xF0`
 (unavailable); reading channels still works.
 
-## Protocol, version 2 (minor 2)
+## Protocol, version 2 (minor 3)
 
 Version 2 made every DAC level connector volts and added the output gain
 to INFO; a version-1 host (whose levels were pin volts) gets ERROR 1.
@@ -108,8 +108,19 @@ with the firmware.
 Minor 2 appends 16 bytes to STATUS (224 → 240: the KG50 input and who set
 it, the DAQ's thread CPU load, the acquisition cycle time and overruns),
 uses SAMPLE byte 304 for the KG50 input, adds the invalid reason 6 (not
-selected) and the SET_KG50 request (0x07 → KG50_RESULT 0x87). The minor
-bytes of the INFO, STATUS and SAMPLE extensions read 2.
+selected) and the SET_KG50 request (0x07 → KG50_RESULT 0x87).
+
+Minor 3 changes no layout. The DAC channel index c in SET_DAC, SET_WAVE,
+DAC_RESULT, STATUS and SAMPLE is now the **board output** OUTc+1:
+0 = OUT1 = P10 pin 5 (PA5, DAC1 OUT2), 1 = OUT2 = P10 pin 2 (PA4, DAC1
+OUT1), as on the station's wire and in the SD rows
+([dac-validation.md](dac-validation.md), `Core/Inc/daq_dac_map.h`). Before
+minor 3, c was the MCU channel DAC1 OUTc+1, so channel 0 drove PA4 / P10
+pin 2. Minor-3 firmware also selects the ADC4 readback mux per conversion,
+so the two readbacks no longer show the same output. The host tool refuses
+to drive the DAC of an older board (turning an output off still works);
+update the firmware. The minor bytes of the INFO, STATUS and SAMPLE
+extensions read 3.
 
 All integers little endian; `f32` is IEEE-754 binary32.
 
@@ -225,7 +236,7 @@ with the x2 U19 rework puts twice the requested level on P10.
 | 20 | u32 | frames received with a valid CRC |
 | 24 | u32 | frames dropped (CRC or length) |
 | 28 | u32 | reserved |
-| 32 + 24c | | DAC channel c (0 = OUT1/PA4, 1 = OUT2/PA5): |
+| 32 + 24c | | DAC channel c (0 = OUT1 = P10 pin 5/PA5, 1 = OUT2 = P10 pin 2/PA4): |
 | +0 | u8 | active |
 | +1 | u8 | owner (0 network, 1 bench) |
 | +2 | u8 | off reason (0 none, 1 commanded, 2 flight state, 3 abort, 4 lease, 5 hardware, 6 network) |
@@ -335,10 +346,13 @@ window).
 | 304 | u8 | minor 2: the KG50 input now scanned (0 P8/CH1, 1 P6/CH9; reserved in minor 1) |
 | 305 | 2 x f32 | per DAC channel: commanded level (DC level or waveform offset), P10 connector volts; NaN when off |
 
-DAC readback: both outputs have one. DAC1_OUT1 (PA4) and DAC1_OUT2 (PA5) are
-routed inside the STM32U5 to ADC4 (`ADC_CHANNEL_DAC1CH1_ADC4` /
-`ADC_CHANNEL_DAC1CH2_ADC4`, `DAC_CHIPCONNECT_BOTH`), read in the 100 ms
-STM32 analog pass while a channel is on. They measure the DAC pin, not P10:
+DAC readback: both outputs have one. DAC1_OUT2 (PA5, board OUT1) and
+DAC1_OUT1 (PA4, board OUT2) are routed inside the STM32U5 to ADC4
+(`ADC_CHANNEL_DAC1CH2_ADC4` / `ADC_CHANNEL_DAC1CH1_ADC4`,
+`DAC_CHIPCONNECT_BOTH`), read in the 100 ms STM32 analog pass while a
+channel is on. Both share ADC4 channel 21; the firmware sets the ADC4_OR
+selection for each conversion (see
+[dac-validation.md](dac-validation.md#internal-readback)). They measure the DAC pin, not P10:
 the board has no ADC on the U19 buffer outputs or the P10 nets (only a
 loopback cable from P10 to an analog input measures the connector).
 Connector volts are pin volts x INFO's gain, valid only once U19 is
@@ -367,7 +381,7 @@ SET_DAC:
 
 | Offset | Type | Field |
 |---|---|---|
-| 0 | u8 | channel (0 = OUT1/PA4, 1 = OUT2/PA5) |
+| 0 | u8 | channel (0 = OUT1 = P10 pin 5/PA5, 1 = OUT2 = P10 pin 2/PA4) |
 | 1 | u8 | enable (1 = drive the level, 0 = off) |
 | 2 | u16 | lease ms (0 = default 3000; clamped to 1000..10000) |
 | 4 | f32 | level, P10 connector volts |
@@ -411,7 +425,7 @@ lease without restarting the waveform or its phase.
 
 | Offset | Type | Field |
 |---|---|---|
-| 0 | u8 | channel (0 = OUT1/PA4, 1 = OUT2/PA5) |
+| 0 | u8 | channel (0 = OUT1 = P10 pin 5/PA5, 1 = OUT2 = P10 pin 2/PA4) |
 | 1 | u8 | enable (1 drive, 0 off: the other fields are ignored) |
 | 2 | u8 | waveform 0..7 (INFO bit mask) |
 | 3 | u8 | flags: bit 0 ramp down (sawtooth), bit 1 log sweep (chirp) |

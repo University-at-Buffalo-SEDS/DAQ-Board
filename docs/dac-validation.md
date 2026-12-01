@@ -10,13 +10,26 @@ frequency and the ADC input under test.
 
 Schematic rev A (`Schematic PDF_[No Variations] (2).pdf`), sheets 3 and 6.
 
-| MCU | Schematic net | Buffer | P10 pin |
-|---|---|---|---|
-| DAC1 OUT1, PA4 | `DAC1` | U19C (OPA2994, +12VA) | pin 2, net `DAC2_OUT` |
-| DAC1 OUT2, PA5 | `DAC2` | U19B | pin 5, net `DAC1_OUT` |
+Every interface names the outputs after the **board**: OUT1 and OUT2 follow
+the P10 net names, and channel index c (0-based) on every wire, SD row and
+tool is OUTc+1.
 
-P10 is a JST-SH 6-pin connector: pins 1, 3, 4 and 6 are GND. The output net
-names are crossed relative to the MCU channels: `DAC2_OUT` carries PA4.
+| Board output | P10 pin | P10 net | Buffer | MCU pin | MCU channel |
+|---|---|---|---|---|---|
+| OUT1 | 5 | `DAC1_OUT` | U19B | PA5 | DAC1 OUT2 |
+| OUT2 | 2 | `DAC2_OUT` | U19C | PA4 | DAC1 OUT1 |
+
+P10 is a JST-SH 6-pin connector: pins 1, 3, 4 and 6 are GND. The U19 buffers
+are an OPA2994 on +12VA; the schematic nets before them are `DAC2` (PA5) and
+`DAC1` (PA4). The output net names are crossed relative to the MCU channels:
+`DAC1_OUT` carries PA5 (DAC1 OUT2). Commanding OUT1 from any interface moves
+**P10 pin 5**.
+
+The mapping lives in one place, `Core/Inc/daq_dac_map.h`; only `daq_dac.c`
+translates a board output into the MCU channel, its trigger timer, GPDMA
+channel and ADC4 readback. Until firmware 2026-12 (bench protocol minor 2)
+channel index c meant MCU channel DAC1 OUTc+1, so "OUT1" drove PA4 / P10
+pin 2.
 
 - The LQFP64 STM32U585RIT6 has no VREF+ pin, so VREF+ is VDDA (+3V3A). Each
   step is 0.81 mV.
@@ -57,7 +70,7 @@ behaviour.
 
 | Input | Path | Reported value | Usable V_in |
 |---|---|---|---|
-| ADC4 internal `DAC1CH1/2_ADC4` | none (no cable) | `readback_v` in `DAQ_DAC_STATUS` (pin volts) | 0.05-1.00 V at the pin (gain 2) |
+| ADC4 internal `DAC1CH1/2_ADC4` (see [Internal readback](#internal-readback)) | none (no cable) | `readback_v` in `DAQ_DAC_STATUS` (pin volts) | 0.05-1.00 V at the pin (gain 2) |
 | SAR_IN1-8 (P9, P3, P2, P1 pins 3/4) | unity buffer to STM32 ADC4/ADC1 | V_in | 0-3.3 V |
 | MCP CH2-CH5 (P6, P5 pins 3/4) | 47R + 47R, 10 nF, diode clamps | V_in | 0-2.4 V |
 | HVAIN1/2 (P4 pins 3/4) | 10k:1k divider, unity buffer, MCP CH6/7; firmware x11 | V_in | 0-26.4 V (DAC reaches 6.2 V) |
@@ -88,9 +101,10 @@ this. The SD card keeps the full-rate raw ADC data for offline comparison.
   formulas, rate and table-length selection, CRC, wire layouts and limits.
   - Periodic waves run at 0.01 Hz-10 kHz with 16-256 samples per period, up to
     200 kS/s.
-  - TIM7 (OUT1) and TIM15 (OUT2) TRGO trigger the DAC. GPDMA1 channels 10 and
-    11 reload a self-linked list item, so a table repeats with no interrupts
-    or CPU time, and load-cell acquisition is untouched.
+  - Per MCU channel, TIM7 (DAC1 OUT1/PA4, board OUT2) and TIM15 (DAC1
+    OUT2/PA5, board OUT1) TRGO trigger the DAC. GPDMA1 channels 10 and 11
+    (the same order) reload a self-linked list item, so a table repeats with
+    no interrupts or CPU time, and load-cell acquisition is untouched.
   - DC needs no timer or DMA.
   - RAM cost:
     - per-channel play tables: 2 KiB;
@@ -124,7 +138,7 @@ this. The SD card keeps the full-rate raw ADC data for offline comparison.
   result, why the output last went off, the DAC output register, and an ADC4
   conversion of the DAC output. The ADC4 conversion runs in the existing 100 ms
   internal-ADC pass, and only while a channel is active.
-- SD: each change writes `dac_chN_active`, `_waveform`, `_amplitude_v`,
+- SD: N is the board output (`dac_ch1_*` = OUT1, P10 pin 5). Each change writes `dac_chN_active`, `_waveform`, `_amplitude_v`,
   `_offset_v` (both DAC-pin volts; connector = gain x), `_frequency_hz` (actual), `_steps`, `_dwell_ms`, `_sequence`,
   `_result`, `_off_reason`, `_update_hz`, `_samples` and `_duty` rows. While active, `dac_chN_output_v` and
   `dac_chN_readback_v` are written at 10 Hz. The existing `analog_out_N_v`
@@ -137,6 +151,54 @@ The wire layouts are in `config/sedsnet.json`:
 
 The byte tables are in [dac-waveforms.md](dac-waveforms.md) and
 `Core/Inc/daq_dac_control.h`.
+
+## Internal readback
+
+On STM32U575/585 silicon after rev A, both DAC1 outputs reach ADC4 on the
+same channel 21, and ADC4_OR bit 0 (`ADC_OR_CHN0SEL`) selects DAC1 OUT2 when
+set and DAC1 OUT1 when clear. The vendored `HAL_ADC_ConfigChannel` only ever
+sets the bit (for `ADC_CHANNEL_DAC1CH2_ADC4`, only when `HAL_GetREVID()` is
+exactly rev B, and only while the ADC4 VREFINT path is off) and never clears
+it. Before the fix, the first OUT2-side conversion latched it, and both
+readbacks then converted the same output. On a revision the HAL skips, both
+read DAC1 OUT1. Bench, DAQ-Board 54cca9c: a triangle commanded on one output
+showed a flat 1.27 V readback.
+
+`daq_adc4_read_raw` now sets or clears the bit for each DAC conversion, after
+`HAL_ADC_ConfigChannel` and before the start. ADC4 has no other place that
+configures a channel. The external SAR inputs (`daq_adc4_sample`, channels
+1-4) do not depend on the bit and leave it alone. Rev A silicon
+(`REV_ID_A`) is left unchanged, as the HAL leaves it: there the outputs are
+on separate channels 20/21 (the HAL remaps them), and the same bit selects
+VCORE. `tests/test_analog_inputs.py` runs the production driver against a
+model of the HAL's OR handling on revs A, B, X and C, with the VREFINT path
+on and off.
+
+The firmware simulator does not model the ADC4 internal readback (its plant
+reads the DAC registers only), so only the bench can check this.
+
+## Hardware-in-the-loop check (output mapping and readback)
+
+Run this after any change to `daq_dac_map.h`, `daq_dac.c` or `daq_adc4.c`.
+The network must be down, so the ST-Link bench link owns the DAC; see
+[stlink-bench.md](stlink-bench.md).
+
+1. In the bench UI (`daq_bench.py ui`, protocol 2.3 or later in INFO), set
+   OUT1 to DC 1.00 V and OUT2 to DC 2.00 V (P10 volts).
+2. The OUT1 readback reads about 0.50 V and the OUT2 readback about 1.00 V
+   (pin volts, gain 2; the P10-volt charts show 1.00 and 2.00 V). **They must
+   differ.** Swap the levels (OUT1 2.00 V, OUT2 1.00 V): the readbacks must
+   swap too. Then run a triangle on OUT2 with OUT1 at DC 0.50 V: only the
+   OUT2 readback follows the triangle, and OUT1's stays flat at its level.
+   (On 54cca9c, a triangle on OUT2 gave a flat 1.27 V on the OUT2 readback.)
+3. With a meter or scope on P10 (after the U19 rework), pin 5 follows OUT1
+   and pin 2 follows OUT2. Before the rework, check PA5 (OUT1) and PA4 (OUT2)
+   at the MCU side of the 1 kOhm series resistors.
+4. Turn OUT2 off and leave OUT1 on. The OUT2 readback goes blank, and OUT1's
+   stays at its level.
+5. With the network up, drive OUT1 from GroundStation's DAQ DAC panel
+   (channel "OUT1 ... P10 pin 5"): P10 pin 5 (or PA5) moves, and the station's
+   OUT1 readback follows it.
 
 ## Not yet verified
 

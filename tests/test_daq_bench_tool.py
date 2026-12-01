@@ -163,8 +163,8 @@ class Minor1Tests(unittest.TestCase):
         daq_bench.print_sample(s, out)
         self.assertIn("CH2: pin - V", out.getvalue())
         self.assertIn("INVALID (acquisition not initialised)", out.getvalue())
-        self.assertIn("DAC1 (OUT1): commanded 1.0000 V (P10)", out.getvalue())
-        self.assertIn("DAC2 (OUT2): commanded - V (P10)", out.getvalue())
+        self.assertIn("OUT1 (P10 pin 5, PA5): commanded 1.0000 V (P10)", out.getvalue())
+        self.assertIn("OUT2 (P10 pin 2, PA4): commanded - V (P10)", out.getvalue())
         out = io.StringIO()
         daq_bench.print_acquisition(None, out)
         self.assertIn("protocol 2.0", out.getvalue())
@@ -195,6 +195,7 @@ class Minor1Tests(unittest.TestCase):
         client, _board, clock = sim()
         client.hello()
         client.info = minor1_info()
+        client.info.minor = P.MINOR  # Board-output channel numbering (minor 3).
         sent = []
 
         def fake_request(type_, payload=b"", expect=None, retries=None):
@@ -520,6 +521,42 @@ class SimulatorTests(unittest.TestCase):
 
 
 class ClientTests(unittest.TestCase):
+    def test_board_numbered_dac_only(self):
+        """Minor 3: channel c is board output OUTc+1. An older board numbers
+        the DAC by MCU channel (0 = PA4 = P10 pin 2), so the tool never drives
+        it; turning outputs off still works."""
+        for minor in (0, 1, 2):
+            info = P.current_info()
+            info.minor = minor
+            client, board, _clock = sim(info=info)
+            with self.assertRaisesRegex(BenchError, "numbers the DAC by MCU channel"):
+                client.hold(0, 1.0)
+            with self.assertRaises(BenchError):
+                client.hold_wave(1, "sine", {"offset_v": 1.0, "amplitude_v": 0.2, "frequency_hz": 1.0})
+            self.assertFalse(board.dac[0].active or board.dac[1].active)
+            self.assertEqual(board.dac[0].bench_request_id, 0)
+            self.assertTrue(client.off(0).ok)
+        client, board, _clock = sim()
+        self.assertEqual(client.hello().minor, P.BOARD_OUTPUT_MINOR)
+        self.assertTrue(client.hold(0, 1.0).ok and board.dac[0].active and not board.dac[1].active)
+        client.close()
+
+    def test_output_names_mirror_the_firmware_map(self):
+        # Core/Inc/daq_dac_map.h owns the mapping; the tool mirrors it.
+        import re
+        header = (ROOT / "Core/Inc/daq_dac_map.h").read_text()
+        rows = re.findall(r"\{\.mcu_channel = (\d)U, \.mcu_pin = (\d)U, \.p10_pin = (\d)U\}", header)
+        self.assertEqual([(f"PA{pin}", int(p10)) for _mcu, pin, p10 in rows],
+                         [(o.mcu_pin, o.p10_pin) for o in P.DAC_OUTPUTS])
+        self.assertEqual([P.dac_label(c) for c in range(P.DAC_CHANNELS)],
+                         ["OUT1 (P10 pin 5, PA5)", "OUT2 (P10 pin 2, PA4)"])
+        proto = (ROOT / "Core/Inc/daq_bench_proto.h").read_text()
+        self.assertIn(f"#define DAQ_BENCH_MINOR {P.MINOR}U", proto)
+        labels = {k["key"]: k["label"] for k in bench_app.series_keys()}
+        self.assertEqual(labels["dac0_cmd_v"], "OUT1 commanded (P10 pin 5)")
+        self.assertEqual(labels["dac1_rb_v"], "OUT2 readback (P10 pin 2)")
+        self.assertIn("0 = OUT1 (P10 pin 5, PA5), 1 = OUT2 (P10 pin 2, PA4)", daq_bench.CHANNEL_HELP)
+
     def test_hold_keepalive_and_off_on_close(self):
         client, board, clock = sim()
         r = client.hold(0, 1.0, lease_ms=1500)
@@ -947,7 +984,9 @@ class WaveformTests(unittest.TestCase):
         self.assertTrue(all(0.5 <= x <= 1.5 for x in noise))
 
     def test_app_checks_and_stubs_waveform_requests(self):
-        client, board, clock = sim()
+        dc_only = P.current_info()
+        dc_only.wave_mask = 0
+        client, board, clock = sim(info=dc_only)
         app = bench_app.BenchApp(client, sim_board=board)
         client.hello()
         code, body = app.set_wave(0, "sine", {"offset_v": 1.0, "amplitude_v": 0.2, "frequency_hz": 5.0})

@@ -137,7 +137,8 @@ length. Each sample `i` in `0..n-1` has value `v_i`, and the table entry is
 
 ## Rates and table lengths
 
-Timers TIM7 (OUT1) and TIM15 (OUT2) run at `CLK = 160 MHz`. The update rate
+Timers TIM7 (DAC1 OUT1/PA4, board OUT2) and TIM15 (DAC1 OUT2/PA5, board
+OUT1) run at `CLK = 160 MHz`. The update rate
 is `CLK / ((psc + 1) * (arr + 1))` with 16-bit PSC and ARR, limited to
 0.05 S/s..**200 kS/s per channel**.
 
@@ -223,7 +224,7 @@ tests assert these values.
 | Bytes | Field |
 |---|---|
 | 0 | version = 2 |
-| 1 | channel (0, 1; 0xFF = all, disable only) |
+| 1 | channel: board output, 0 = OUT1 (P10 pin 5), 1 = OUT2 (P10 pin 2); 0xFF = all, disable only |
 | 2 | enable (0/1) |
 | 3 | waveform (table above) |
 | 4-7 | f32 amplitude_v (pin: the station divides its connector request by G) |
@@ -257,7 +258,7 @@ Header (8 bytes):
 | 3 | flags (bit 0 hardware ready, bit 1 readback OK, bit 2 an ST-Link bench output is running, bit 3 the write-level guard has clamped a code since boot) |
 | 4-7 | u32 uptime_ms |
 
-Then two channel blocks of 52 bytes each (channel 0 at 8, channel 1 at 60):
+Then two channel blocks of 52 bytes each (channel 0 = OUT1 at 8, channel 1 = OUT2 at 60):
 
 | Offset | Field |
 |---|---|

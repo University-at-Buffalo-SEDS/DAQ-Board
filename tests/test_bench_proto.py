@@ -341,7 +341,7 @@ class HostInteropTests(unittest.TestCase):
         self.assertTrue(limits['dac_control'])
         self.assertEqual(r[1][0].type, p.STATUS)
         st = p.parse_status(r[1][0].payload)
-        self.assertEqual((info.minor, info.waveforms[-1], info.steps), (2, 'noise', (2, 256)))
+        self.assertEqual((info.minor, info.waveforms[-1], info.steps), (3, 'noise', (2, 256)))
         self.assertEqual((st.acq.ready, st.acq.mcp_init_status, st.acq.mcp_last_status), (1, 3, 0xFF))
         self.assertIsNone(st.acq.mcp_sample_age_ms)
         self.assertEqual((st.wave[1].waveform_name, st.wave[1].duty_q16, st.wave[1].offset_v), ('square', 16384, 1.0))

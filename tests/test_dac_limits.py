@@ -199,22 +199,23 @@ int main(void){
   /* No CAN traffic yet: network down after the first service pass. */
   tick(); daq_dac_bench_info(&info); assert(!info.network_up);
   has_state=false;
-  /* Bench levels are connector volts: 1.00 V at P10 is 0.50 V at the pin. */
+  /* Bench levels are connector volts: 1.00 V at P10 is 0.50 V at the pin.
+   * Channel 0 is board OUT1 = PA5 = DAC1 OUT2 (DHR12R2); 1 is OUT2 = PA4. */
   daq_dac_submit_bench(0,1,1.0f,3000,1); tick(); daq_dac_bench_info(&info);
   assert(on(0)&&info.ch[0].active&&info.ch[0].owner==DAQ_DAC_OWNER_BENCH&&info.ch[0].bench_sequence==1&&info.ch[0].bench_result==0);
-  assert(mock_dac.DHR12R1==620&&info.ch[0].code==620&&info.ch[0].setpoint_v==0.5f&&(last_status[3]&4));
+  assert(mock_dac.DHR12R2==620&&info.ch[0].code==620&&info.ch[0].setpoint_v==0.5f&&(last_status[3]&4));
   /* Highest level: the top code, never above 2.00 V at the connector. */
-  daq_dac_submit_bench(0,1,2.0f,3000,2); tick(); assert(mock_dac.DHR12R1==DAQ_DAC_CODE_HI);
+  daq_dac_submit_bench(0,1,2.0f,3000,2); tick(); assert(mock_dac.DHR12R2==DAQ_DAC_CODE_HI);
   /* The board's own range check (the bench link pre-checks too). */
   daq_dac_submit_bench(0,1,2.2f,3000,3); tick(); daq_dac_bench_info(&info);
-  assert(info.ch[0].bench_result==DAQ_DAC_RESULT_OUT_OF_RANGE&&mock_dac.DHR12R1==DAQ_DAC_CODE_HI&&on(0));
+  assert(info.ch[0].bench_result==DAQ_DAC_RESULT_OUT_OF_RANGE&&mock_dac.DHR12R2==DAQ_DAC_CODE_HI&&on(0));
   /* VDDA lifts to 3.45 V: the running output is pulled back under 1.00 V
    * at the pin (2.00 V at the connector). */
-  mock_vref=3.45f; tick(); assert(mock_dac.DHR12R1==1186&&g_daq_dac_guard_clamps==1);
+  mock_vref=3.45f; tick(); assert(mock_dac.DHR12R2==1186&&g_daq_dac_guard_clamps==1);
   tick(); assert(g_daq_dac_guard_clamps==1); /* Applied once per window change. */
   for(int i=0;i<4;i++){tick();} assert(last_status[3]&8);
   /* A new start is guarded with the measured reference too. */
-  daq_dac_submit_bench(1,1,2.0f,3000,4); tick(); assert(mock_dac.DHR12R2==1186&&g_daq_dac_guard_clamps==2);
+  daq_dac_submit_bench(1,1,2.0f,3000,4); tick(); assert(mock_dac.DHR12R1==1186&&g_daq_dac_guard_clamps==2);
   mock_vref=3.3f;
   /* CAN traffic: every bench output stops within one service tick. */
   g_fdcan_rx_count++; tick(); daq_dac_bench_info(&info);
@@ -227,10 +228,10 @@ int main(void){
   has_state=true; state=1;
   /* Station commands carry pin volts: 0.75 V pin = 1.50 V at the connector. */
   send(0,1,DAQ_DAC_WAVE_DC,0,0.75f,0,90); tick(); daq_dac_bench_info(&info);
-  assert(on(0)&&info.ch[0].owner==DAQ_DAC_OWNER_NETWORK&&info.network_up&&mock_dac.DHR12R1==daq_dac_wave_volts_to_code((double)0.75f));
+  assert(on(0)&&info.ch[0].owner==DAQ_DAC_OWNER_NETWORK&&info.network_up&&mock_dac.DHR12R2==daq_dac_wave_volts_to_code((double)0.75f));
   /* Station out-of-range request (1.25 V pin = 2.50 V connector): refused,
    * output unchanged, result 7 in status. */
-  send(0,1,DAQ_DAC_WAVE_DC,0,1.25f,0,91); tick(); assert(on(0)&&mock_dac.DHR12R1==daq_dac_wave_volts_to_code((double)0.75f));
+  send(0,1,DAQ_DAC_WAVE_DC,0,1.25f,0,91); tick(); assert(on(0)&&mock_dac.DHR12R2==daq_dac_wave_volts_to_code((double)0.75f));
   for(int i=0;i<4;i++){tick();} assert(last_status[8+2]==DAQ_DAC_RESULT_OUT_OF_RANGE);
   /* Abort clears a queued bench request. */
   daq_dac_submit_bench(1,1,1.0f,3000,7); daq_dac_emergency_off(DAQ_DAC_OFF_ABORT); tick(); all_off();

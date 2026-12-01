@@ -312,26 +312,26 @@ int main(void){
   table_op(DAQ_DAC_TABLE_OP_COMMIT,96,42,crc,NULL); tick(); assert(tb[0]==DAQ_DAC_TABLE_LOADING);
   table_op(DAQ_DAC_TABLE_OP_DATA,32,42,32,src); table_op(DAQ_DAC_TABLE_OP_COMMIT,96,42,crc,NULL); tick();
   assert(tb[0]==DAQ_DAC_TABLE_READY&&u32(tb+12)==crc&&tb[16]==7);
-  /* Play it on channel 1: DMA reads 96 scaled half-words; the first code is preloaded. */
+  /* Play it on channel 1 (board OUT2 = PA4 = DAC1 OUT1, TIM7, GPDMA10): DMA reads 96 scaled half-words; the first code is preloaded. */
   arb(1,0.475f,0.525f,50,crc,5); tick();
-  assert(on(1)&&dma_on(1)&&tim_on(1)&&mock_dma[1].CBR1==96*2);
-  assert(mock_dac.DOR2==daq_dac_wave_volts_to_code((double)0.525f+(double)0.475f*(-32767/32767.0)));
+  assert(on(1)&&dma_on(1)&&tim_on(1)&&mock_dma[0].CBR1==96*2);
+  assert(mock_dac.DOR1==daq_dac_wave_volts_to_code((double)0.525f+(double)0.475f*(-32767/32767.0)));
   /* Rescale without any upload: a new amplitude restarts from the same shape. */
   arb(1,0.25f,0.75f,100,crc,6); tick();
-  assert(on(1)&&mock_dac.DOR2==daq_dac_wave_volts_to_code((double)0.75f-(double)0.25f)&&(mock_tim[1].PSC+1)*(mock_tim[1].ARR+1)==16667u);
+  assert(on(1)&&mock_dac.DOR1==daq_dac_wave_volts_to_code((double)0.75f-(double)0.25f)&&(mock_tim[0].PSC+1)*(mock_tim[0].ARR+1)==16667u);
   /* A new BEGIN does not disturb the running output (it plays its own copy). */
   table_op(DAQ_DAC_TABLE_OP_BEGIN,64,43,0,NULL); arb(1,0.25f,0.75f,100,crc,6); tick();
   assert(on(1)&&dma_on(1)&&tb[0]==DAQ_DAC_TABLE_LOADING);
   /* ...but a new configuration of the replaced shape is refused. */
   arb(1,0.2f,0.75f,100,crc,7); tick(); assert(on(1)&&last_status[60+2]==DAQ_DAC_RESULT_TABLE_MISMATCH);
-  /* Chirp on channel 0: the service retunes TIM7 as the sweep advances. */
+  /* Chirp on channel 0 (board OUT1 = PA5): the service retunes TIM15 as the sweep advances. */
   {daq_dac_command_t k={.channel=0,.enable=1,.waveform=DAQ_DAC_WAVE_CHIRP,.amplitude_v=0.25f,.offset_v=0.75f,
      .frequency_hz=10,.frequency_stop_hz=1000,.sweep_ms=2000,.lease_ms=10000,.sequence=8};
    uint8_t b[48];daq_dac_command_encode(&k,b);daq_dac_submit_command(b,48);
-   tick(); assert(on(0)&&tim_on(0)&&(mock_tim[0].CR1&TIM_CR1_ARPE));
-   const uint32_t first=(mock_tim[0].PSC+1)*(mock_tim[0].ARR+1);
+   tick(); assert(on(0)&&tim_on(0)&&(mock_tim[1].CR1&TIM_CR1_ARPE));
+   const uint32_t first=(mock_tim[1].PSC+1)*(mock_tim[1].ARR+1);
    for(int i=0;i<20;i++){daq_dac_submit_command(b,48);tick();}
-   const uint32_t later=(mock_tim[0].PSC+1)*(mock_tim[0].ARR+1);
+   const uint32_t later=(mock_tim[1].PSC+1)*(mock_tim[1].ARR+1);
    assert(later<first/10);
    float f;memcpy(&f,last_status+8+16,4);assert(f>400.0f&&f<600.0f);}
   /* Malformed table payloads are counted. */

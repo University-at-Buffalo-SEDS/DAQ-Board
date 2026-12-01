@@ -192,10 +192,21 @@ class BenchClient:
             self.samples.clear()
             return out
 
+    @staticmethod
+    def _require_board_outputs(info: P.Info) -> None:
+        """Before minor 3 the board numbered the DAC by MCU channel, so
+        channel 0 drove PA4 / P10 pin 2 rather than OUT1 (pin 5). Never drive
+        such a board: turning an output off is still allowed."""
+        if info.minor < P.BOARD_OUTPUT_MINOR:
+            raise BenchError(f"this firmware (protocol 2.{info.minor}) numbers the DAC by MCU channel, so "
+                             "channel 0 would drive PA4 / P10 pin 2 instead of OUT1 (P10 pin 5), and its "
+                             "readbacks may both show one output: update the DAQ firmware before driving the DAC")
+
     def set_dac(self, channel: int, volts: float, lease_ms: int | None = None) -> P.DacResult:
         """One SET_DAC with enable=1. The level is checked against the board's
         INFO limits first; LimitError means nothing was sent."""
         info = self.require_info()
+        self._require_board_outputs(info)
         P.check_dac_level(volts, info)
         lease = self._lease(lease_ms)
         rid = self.next_request_id()
@@ -213,6 +224,7 @@ class BenchClient:
         info = self.require_info()
         if info.minor < 1:
             raise BenchError("this firmware does not support SET_WAVE (protocol 2.0): update the DAQ firmware")
+        self._require_board_outputs(info)
         if not info.wave_mask >> wave.waveform & 1:
             raise BenchError(f"the board does not accept a {P.WAVEFORMS[wave.waveform] if wave.waveform < len(P.WAVEFORMS) else wave.waveform} "
                              f"waveform over the bench (accepts: {', '.join(info.waveforms) or 'none'})")
@@ -244,11 +256,11 @@ class BenchClient:
             if r.ok:
                 self.holds[ch] = Hold(ch, float(wave.offset_v), lease, lease / 3000.0,
                                       self.clock() + lease / 3000.0, 1, r, wave)
-                self.event("dac", f"OUT{ch + 1} {name} offset {wave.offset_v:.4f} V amplitude "
+                self.event("dac", f"{P.dac_name(ch)} {name} offset {wave.offset_v:.4f} V amplitude "
                            f"{wave.amplitude_v:.4f} V (lease {lease} ms)", channel=ch)
             else:
                 self.holds.pop(ch, None)
-                self.event("refused", f"OUT{ch + 1} {name}: {r.result_name}", channel=ch)
+                self.event("refused", f"{P.dac_name(ch)} {name}: {r.result_name}", channel=ch)
         return r
 
     def set_kg50(self, input_: int | str) -> P.Kg50Result:
@@ -292,17 +304,17 @@ class BenchClient:
             if r.ok:
                 self.holds[channel] = Hold(channel, float(volts), lease, lease / 3000.0,
                                            self.clock() + lease / 3000.0, 1, r)
-                self.event("dac", f"OUT{channel + 1} set to {volts:.4f} V (lease {lease} ms)",
+                self.event("dac", f"{P.dac_name(channel)} set to {volts:.4f} V (lease {lease} ms)",
                            channel=channel)
             else:
                 self.holds.pop(channel, None)
-                self.event("refused", f"OUT{channel + 1} {volts:.4f} V: {r.result_name}",
+                self.event("refused", f"{P.dac_name(channel)} {volts:.4f} V: {r.result_name}",
                            channel=channel)
         return r
 
     def release(self, channel: int) -> P.DacResult:
         r = self.off(channel)
-        self.event("dac", f"OUT{channel + 1} off ({r.result_name})", channel=channel)
+        self.event("dac", f"{P.dac_name(channel)} off ({r.result_name})", channel=channel)
         return r
 
     def keepalive_tick(self) -> int:
@@ -318,7 +330,7 @@ class BenchClient:
                 self.holds.clear()
                 raise
             except (BenchError, OSError) as e:
-                self.event("error", f"OUT{ch + 1} keepalive failed: {e}", channel=ch)
+                self.event("error", f"{P.dac_name(ch)} keepalive failed: {e}", channel=ch)
                 h.next_due = now + min(h.interval_s, 0.25)
                 continue
             sent += 1
@@ -327,7 +339,7 @@ class BenchClient:
             h.next_due = now + h.interval_s
             if not r.ok:
                 self.holds.pop(ch, None)
-                self.event("refused", f"OUT{ch + 1} hold dropped: {r.result_name}", channel=ch)
+                self.event("refused", f"{P.dac_name(ch)} hold dropped: {r.result_name}", channel=ch)
         return sent
 
     def _keepalive_loop(self) -> None:

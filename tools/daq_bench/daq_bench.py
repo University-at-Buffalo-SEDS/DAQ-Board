@@ -39,6 +39,10 @@ from bench_transport import SerialTransport  # noqa: E402
 import bench_discover  # noqa: E402
 
 
+# Board outputs, as on every interface (protocol minor 3, Core/Inc/daq_dac_map.h).
+CHANNEL_HELP = ", ".join(f"{c} = {P.dac_label(c)}" for c in range(P.DAC_CHANNELS))
+
+
 def parse_args(argv):
     ap = argparse.ArgumentParser(prog="daq_bench.py", description=__doc__.split("\n\n")[0])
     ap.add_argument("--port", help="serial port of the ST-Link VCP (e.g. /dev/ttyACM0, COM5); "
@@ -68,14 +72,14 @@ def parse_args(argv):
     s.add_argument("--count", type=int, default=0, help="samples to print (0 = until Ctrl-C)")
     s.add_argument("--csv", type=Path, help="also record to this new CSV file (never overwritten)")
     d = add("set-dac", help="drive a DC level (held with lease keepalives)")
-    d.add_argument("--channel", type=int, choices=(0, 1), required=True, help="0 = OUT1/PA4, 1 = OUT2/PA5")
+    d.add_argument("--channel", type=int, choices=(0, 1), required=True, help=CHANNEL_HELP)
     d.add_argument("--volts", type=float, required=True, help="P10 connector volts within the INFO limits (the board divides by its gain)")
     d.add_argument("--lease-ms", type=int, default=0, help="lease (0 = board default)")
     d.add_argument("--hold", type=float, default=None,
                    help="seconds to hold, then turn off (default: until Ctrl-C; 0 = set once "
                         "and leave it to the lease)")
     w = add("set-wave", help="drive a waveform (the station's set; held with lease keepalives)")
-    w.add_argument("--channel", type=int, choices=(0, 1), required=True, help="0 = OUT1/PA4, 1 = OUT2/PA5")
+    w.add_argument("--channel", type=int, choices=(0, 1), required=True, help=CHANNEL_HELP)
     w.add_argument("--waveform", required=True, choices=P.WAVEFORMS[:8], help="built-in waveform")
     w.add_argument("--offset", type=float, required=True, help="offset (DC: the level), P10 connector volts")
     w.add_argument("--amplitude", type=float, default=0.0, help="peak amplitude, P10 connector volts")
@@ -209,7 +213,7 @@ def print_status(s: P.Status, out) -> None:
           f"frames {s.frames_ok} ok / {s.frames_bad} bad", file=out)
     for c, d in enumerate(s.dac):
         state = f"ON ({d.owner_name})" if d.active else f"off ({d.off_reason_name})"
-        print(f"OUT{c + 1}: {state} setpoint {fmt(d.setpoint_v)} V (connector) data register "
+        print(f"{P.dac_label(c)}: {state} setpoint {fmt(d.setpoint_v)} V (connector) data register "
               f"{fmt(d.output_v)} V readback {fmt(d.readback_v)} V (pin) code {d.code} last bench "
               f"{P.result_name(d.bench_result)}"
               f" #{d.bench_request_id}", file=out)
@@ -242,7 +246,7 @@ def print_sample(s: P.Sample, out) -> None:
     print("  " + "  ".join(f"{n}={fmt(v)}" for n, v in s.analog_named.items()), file=out)
     for c in range(P.DAC_CHANNELS):
         commanded = f"commanded {fmt(s.dac_setpoint_v[c])} V (P10) " if s.minor >= 1 else ""
-        print(f"  DAC{c + 1} (OUT{c + 1}): {commanded}data {fmt(s.dac_output_v[c])} V readback "
+        print(f"  {P.dac_label(c)}: {commanded}data {fmt(s.dac_output_v[c])} V readback "
               f"{fmt(s.dac_readback_v[c])} V (pin, ADC4 internal)", file=out)
 
 
@@ -299,12 +303,12 @@ def cmd_set_dac(args, client: BenchClient, out, stop: threading.Event) -> int:
         return 2
     if args.hold == 0:
         r = client.set_dac(args.channel, args.volts, args.lease_ms)
-        emit(args, r, lambda r, o: print(f"OUT{r.channel + 1}: {r.result_name}, applied "
+        emit(args, r, lambda r, o: print(f"{P.dac_name(r.channel)}: {r.result_name}, applied "
                                          f"{fmt(r.applied_v)} V at the connector, code {r.code}",
                                          file=o), out)
         return 0 if r.ok else 3
     r = client.hold(args.channel, args.volts, args.lease_ms)
-    emit(args, r, lambda r, o: print(f"OUT{r.channel + 1}: {r.result_name}, applied "
+    emit(args, r, lambda r, o: print(f"{P.dac_name(r.channel)}: {r.result_name}, applied "
                                      f"{fmt(r.applied_v)} V at the connector, code {r.code}",
                                      file=o), out)
     if not r.ok:
@@ -338,7 +342,7 @@ def cmd_set_wave(args, client: BenchClient, out, stop: threading.Event) -> int:
     except P.LimitError as e:
         print(f"refused by the host, nothing sent: {e}", file=sys.stderr)
         return 2
-    show = lambda r, o: print(f"OUT{r.channel + 1}: {r.result_name} ({args.waveform})", file=o)  # noqa: E731
+    show = lambda r, o: print(f"{P.dac_name(r.channel)}: {r.result_name} ({args.waveform})", file=o)  # noqa: E731
     r = client.set_wave(wave) if args.hold == 0 else client.hold_set_wave(wave)
     emit(args, r, show, out)
     if not r.ok or args.hold == 0:
@@ -413,7 +417,7 @@ def run(argv=None, out=sys.stdout, stop: threading.Event | None = None,
         elif args.command == "off":
             for c in ((args.channel,) if args.channel is not None else (0, 1)):
                 r = client.off(c)
-                emit(args, r, lambda r, o: print(f"OUT{r.channel + 1} off: {r.result_name}", file=o), out)
+                emit(args, r, lambda r, o: print(f"{P.dac_name(r.channel)} off: {r.result_name}", file=o), out)
         elif args.command == "ui":
             return cmd_ui(args, client, board, out, stop)
         return 0

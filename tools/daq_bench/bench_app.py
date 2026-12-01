@@ -68,16 +68,19 @@ def series_keys(mcp_units: dict[int, str] | None = None) -> list[dict]:
     out += [{"key": "vdda", "label": "VDDA", "group": "Board", "unit": "V", "show": True},
             {"key": "mcp_temp", "label": "MCP3564R die temp", "group": "Board", "unit": "°C",
              "show": True}]
+    # Board outputs (P.DAC_OUTPUTS): key dac0_* is OUT1 = P10 pin 5.
     for c in range(P.DAC_CHANNELS):
-        out.append({"key": f"dac{c}_cmd_v", "label": f"OUT{c + 1} commanded (P10)", "group": "DAC",
+        name, pin = P.dac_name(c), f"P10 pin {P.DAC_OUTPUTS[c].p10_pin}"
+        mcu = P.DAC_OUTPUTS[c].mcu_pin
+        out.append({"key": f"dac{c}_cmd_v", "label": f"{name} commanded ({pin})", "group": "DAC",
                     "unit": "V", "show": True, "dac": c})
-        out.append({"key": f"dac{c}_rb_v", "label": f"OUT{c + 1} readback (P10)", "group": "DAC",
+        out.append({"key": f"dac{c}_rb_v", "label": f"{name} readback ({pin})", "group": "DAC",
                     "unit": "V", "show": True, "pair": f"dac{c}_cmd_v"})
-        out.append({"key": f"dac{c}_set_v", "label": f"OUT{c + 1} set point (P10)", "group": "DAC",
+        out.append({"key": f"dac{c}_set_v", "label": f"{name} set point ({pin})", "group": "DAC",
                     "unit": "V", "show": False})
-        out.append({"key": f"dac{c}_out", "label": f"OUT{c + 1} data reg (pin)", "group": "DAC pin",
+        out.append({"key": f"dac{c}_out", "label": f"{name} data reg ({mcu} pin)", "group": "DAC pin",
                     "unit": "V", "show": False})
-        out.append({"key": f"dac{c}_rb", "label": f"OUT{c + 1} readback (pin)", "group": "DAC pin",
+        out.append({"key": f"dac{c}_rb", "label": f"{name} readback ({mcu} pin)", "group": "DAC pin",
                     "unit": "V", "show": False})
     return out
 
@@ -270,6 +273,8 @@ class BenchApp:
                 "history_s": self.history_s, "rate_hz": self.client.stream_hz or self.rate_hz,
                 "columns": COLUMNS,
                 "result_names": {str(k): v for k, v in P.RESULT_NAMES.items()},
+                "dac_outputs": [{"name": o.name, "p10_pin": o.p10_pin, "mcu_pin": o.mcu_pin}
+                                for o in P.DAC_OUTPUTS],
             })
 
     def _mcp_units(self) -> dict[int, str]:
@@ -323,7 +328,7 @@ class BenchApp:
             P.check_dac_level(volts, info)  # Re-validated here whatever the page did.
         except P.LimitError as e:
             text = f"Rejected by the host, not sent: {e}"
-            self.client.event("refused", f"OUT{channel + 1}: {text}", channel=channel)
+            self.client.event("refused", f"{P.dac_name(channel)}: {text}", channel=channel)
             return 400, {"error": text, **self._message(channel, False, text)}
         if lease_ms is not None and (isinstance(lease_ms, bool) or not isinstance(lease_ms, int)):
             return 400, {"error": "lease_ms must be an integer"}
@@ -355,7 +360,7 @@ class BenchApp:
             errors = ["this host tool cannot send waveforms to this board yet"]
         if errors:
             text = "Rejected by the host, not sent: " + "; ".join(errors)
-            self.client.event("refused", f"OUT{channel + 1}: {text}", channel=channel)
+            self.client.event("refused", f"{P.dac_name(channel)}: {text}", channel=channel)
             return 400, {"error": text, **self._message(channel, False, text)}
         try:
             r = hold_wave(channel, shape, values, lease_ms)

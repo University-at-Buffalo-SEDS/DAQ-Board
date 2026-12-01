@@ -153,6 +153,17 @@ limited to **0.10–2.00 V at the P10 connector** so it cannot damage the
 analog inputs it is looped into. Every request (GroundStation, ST-Link bench)
 is in connector volts.
 
+Outputs are numbered after the board on every interface (station wire, SD
+rows `dac_ch1_*`, bench protocol, tools):
+
+| Output | Channel index | P10 pin (net) | MCU |
+|---|---|---|---|
+| OUT1 | 0 | 5 (`DAC1_OUT`) | PA5, DAC1 OUT2 |
+| OUT2 | 1 | 2 (`DAC2_OUT`) | PA4, DAC1 OUT1 |
+
+`Core/Inc/daq_dac_map.h` is the only place that maps a board output to the
+MCU channel.
+
 - **Output gain.** Connector volts = `DAQ_DAC_OUTPUT_GAIN` x DAC-pin volts,
   a build option (CMake `-DDAQ_DAC_OUTPUT_GAIN=<1..4>`, default **2**, the
   planned x2 U19 rework). The pin window and the DAC codes derive from it:

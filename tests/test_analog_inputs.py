@@ -15,7 +15,7 @@ HAL = r'''
 #include <stdint.h>
 #include <stddef.h>
 typedef enum {HAL_OK, HAL_ERROR, HAL_TIMEOUT} HAL_StatusTypeDef;
-typedef struct {uint32_t CHSELR, CR, ISR;} ADC_Instance;
+typedef struct {uint32_t CHSELR, CR, ISR, OR;} ADC_Instance;
 typedef struct {ADC_Instance *Instance; uint32_t State;} ADC_HandleTypeDef;
 typedef struct {uint32_t Channel, Rank, SamplingTime, SingleDiff, OffsetNumber, Offset,
  OffsetRightShift, OffsetSignedSaturation, OffsetSaturation, OffsetSign;} ADC_ChannelConfTypeDef;
@@ -32,6 +32,16 @@ typedef struct {uint32_t Channel, Rank, SamplingTime, SingleDiff, OffsetNumber, 
 #define ADC_CALIB_OFFSET 0
 #define DISABLE 0
 #define WRITE_REG(r,v) ((r)=(v))
+#define SET_BIT(r,b) ((r)|=(b))
+#define CLEAR_BIT(r,b) ((r)&=~(b))
+/* ADC4 internal DAC channels as the real HAL encodes them: both are channel
+ * 21; DAC1CH2 adds a flag bit, and ADC4_OR bit 0 picks the output. */
+#define ADC_CHANNEL_DAC1CH1_ADC4 21U
+#define ADC_CHANNEL_DAC1CH2_ADC4 (21U | 0x100U)
+#define ADC_OR_CHN0SEL 1U
+#define REV_ID_A 0x1000U
+#define REV_ID_B 0x2000U
+uint32_t HAL_GetREVID(void);
 HAL_StatusTypeDef HAL_ADC_ConfigChannel(ADC_HandleTypeDef *, ADC_ChannelConfTypeDef *);
 HAL_StatusTypeDef HAL_ADC_Start(ADC_HandleTypeDef *);
 HAL_StatusTypeDef HAL_ADC_Stop(ADC_HandleTypeDef *);
@@ -50,6 +60,7 @@ static ADC_Instance adc1,adc4;
 ADC_HandleTypeDef hadc1={.Instance=&adc1},hadc4={.Instance=&adc4};
 static unsigned selected, calls, fail_channel=99;
 static uint32_t samples[18];
+uint32_t HAL_GetREVID(void) {return REV_ID_B;}
 HAL_StatusTypeDef HAL_ADC_ConfigChannel(ADC_HandleTypeDef *a,ADC_ChannelConfTypeDef *c) {
  assert(c->SingleDiff==ADC_SINGLE_ENDED);
  selected=c->Channel;
@@ -127,7 +138,96 @@ int main(void) {
 '''
 
 
+DAC_READBACK_HARNESS = r'''
+#include <assert.h>
+#include <math.h>
+#include "daq_adc1.h"
+#include "daq_adc4.h"
+void board_temperature_poll(void) {}
+static ADC_Instance adc1,adc4;
+ADC_HandleTypeDef hadc1={.Instance=&adc1},hadc4={.Instance=&adc4};
+static uint32_t revid=REV_ID_B, selected, vrefint_path;
+/* DAC1 OUT1 (PA4) at 0.5 V and OUT2 (PA5) at 1.5 V, ADC4 codes at 3.3 V. */
+#define CODE_OUT1 620U
+#define CODE_OUT2 1861U
+uint32_t HAL_GetREVID(void) {return revid;}
+/* The vendored HAL's ADC4 OR handling (stm32u5xx_hal_adc.c): sets CHN0SEL
+ * for DAC1CH2 only on rev B exactly and only with the VREFINT path off;
+ * never clears it. Rev A keeps the outputs on channels 20/21. */
+HAL_StatusTypeDef HAL_ADC_ConfigChannel(ADC_HandleTypeDef *a,ADC_ChannelConfTypeDef *c) {
+ if(a!=&hadc4){selected=c->Channel;return HAL_OK;}
+ if(revid==REV_ID_A&&c->Channel==ADC_CHANNEL_DAC1CH1_ADC4)selected=20;
+ else selected=c->Channel&0xFFU;
+ a->Instance->CHSELR|=1U<<selected;
+ if(revid==REV_ID_B&&c->Channel==ADC_CHANNEL_DAC1CH2_ADC4&&!vrefint_path)SET_BIT(a->Instance->OR,ADC_OR_CHN0SEL);
+ return HAL_OK;
+}
+HAL_StatusTypeDef HAL_ADC_Start(ADC_HandleTypeDef *a) {(void)a;return HAL_OK;}
+HAL_StatusTypeDef HAL_ADC_Stop(ADC_HandleTypeDef *a) {(void)a;return HAL_OK;}
+HAL_StatusTypeDef HAL_ADC_PollForConversion(ADC_HandleTypeDef *a,uint32_t t) {(void)a;(void)t;return HAL_OK;}
+HAL_StatusTypeDef HAL_ADCEx_Calibration_Start(ADC_HandleTypeDef *a,uint32_t o,uint32_t d) {(void)a;(void)o;(void)d;return HAL_OK;}
+uint32_t HAL_ADC_GetValue(ADC_HandleTypeDef *a) {
+ if(a!=&hadc4)return 0U;
+ if(revid==REV_ID_A)return selected==20?CODE_OUT1:selected==21?CODE_OUT2:100U*selected;
+ if(selected==21)return (a->Instance->OR&ADC_OR_CHN0SEL)?CODE_OUT2:CODE_OUT1;
+ return 100U*selected;
+}
+static float rb(uint32_t ch){float v=NAN;assert(daq_adc4_read_internal(ch,&v)==TX_SUCCESS);return v;}
+static void both_outputs_distinct(void){
+ adc4.OR=0;
+ /* OUT2 first: the HAL's set bit used to stick and OUT1 then read OUT2. */
+ for(int i=0;i<3;i++){
+   assert(fabsf(rb(ADC_CHANNEL_DAC1CH2_ADC4)-1.5f)<0.01f);
+   assert(fabsf(rb(ADC_CHANNEL_DAC1CH1_ADC4)-0.5f)<0.01f);
+   assert((adc4.OR&ADC_OR_CHN0SEL)==0);
+ }
+ /* An external channel conversion leaves the selection alone. */
+ daq_adc4_sample_t b; assert(daq_adc4_sample(&b)==TX_SUCCESS);
+ assert(fabsf(rb(ADC_CHANNEL_DAC1CH2_ADC4)-1.5f)<0.01f && (adc4.OR&ADC_OR_CHN0SEL));
+ assert(daq_adc4_sample(&b)==TX_SUCCESS && (adc4.OR&ADC_OR_CHN0SEL));
+ assert(fabsf(rb(ADC_CHANNEL_DAC1CH1_ADC4)-0.5f)<0.01f);
+}
+int main(void) {
+ assert(daq_adc4_init()==TX_SUCCESS);
+ /* Rev B, with and without the ADC4 VREFINT path (the HAL skips OR then). */
+ both_outputs_distinct();
+ vrefint_path=1; both_outputs_distinct(); vrefint_path=0;
+ /* Later revisions (rev X, 0x2001; rev C, 0x3000): the HAL never sets it. */
+ revid=0x2001U; both_outputs_distinct();
+ revid=0x3000U; both_outputs_distinct();
+ /* Rev A: channels 20/21, and OR bit 0 is VCORE's; it is never touched. */
+ revid=REV_ID_A;
+ for(uint32_t keep=0;keep<2;keep++){
+   adc4.OR=keep;
+   assert(fabsf(rb(ADC_CHANNEL_DAC1CH1_ADC4)-0.5f)<0.01f && adc4.OR==keep);
+   assert(fabsf(rb(ADC_CHANNEL_DAC1CH2_ADC4)-1.5f)<0.01f && adc4.OR==keep);
+ }
+ return 0;
+}
+'''
+
+
 class AnalogInputTests(unittest.TestCase):
+    def _build(self, p, harness):
+        (p/'stm32u5xx_hal.h').write_text(HAL + '\n'.join(f'#define ADC_CHANNEL_{i} {i}' for i in range(18)))
+        (p/'main.h').write_text('#include "stm32u5xx_hal.h"\n')
+        (p/'stm32u5xx_ll_adc.h').write_text(
+            '#include <stdint.h>\nstatic const uint16_t mock_vrefint_cal = 1650;\n'
+            '#define VREFINT_CAL_ADDR (&mock_vrefint_cal)\n#define ADC12_COMMON 0\n'
+            '#define LL_ADC_PATH_INTERNAL_VREFINT 1\n#define LL_ADC_SetCommonPathInternalChAdd(c, p) ((void)(c), (void)(p))\n')
+        (p/'tx_api.h').write_text('typedef unsigned UINT;\n#define TX_SUCCESS 0\n#define TX_PTR_ERROR 1\n#define TX_NOT_DONE 2\n')
+        (p/'test.c').write_text(harness)
+        run = subprocess.run(['cc','-DTELEMETRY_ENABLED=1','-std=c11','-Wall','-Wextra','-Werror','-I',str(p),'-I',str(ROOT/'Core/Inc'),str(ROOT/'Core/Src/daq_adc1.c'),str(ROOT/'Core/Src/daq_adc4.c'),str(p/'test.c'),'-o',str(p/'test')],capture_output=True,text=True)
+        self.assertEqual(run.returncode,0,run.stderr)
+        subprocess.run([str(p/'test')],check=True)
+
+    def test_dac_readback_selects_each_output(self):
+        """ADC4 channel 21 carries both DAC1 outputs; OR.CHN0SEL must follow
+        the requested one on every revision after A (bench 2026-12-01: both
+        readbacks showed the same output)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._build(pathlib.Path(tmp), DAC_READBACK_HARNESS)
+
     def test_channel_selection_scaling_and_partial_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = pathlib.Path(tmp)

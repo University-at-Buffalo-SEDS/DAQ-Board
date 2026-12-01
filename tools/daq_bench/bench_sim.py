@@ -68,7 +68,7 @@ class _Dac:
 class SimBoard:
     def __init__(self, info: P.Info | None = None, seed: int = 1, reply_version: int = P.VERSION,
                  dac_service_ms: int = 0) -> None:
-        self.info = info or P.default_info()
+        self.info = info or P.current_info()
         self.decoder = P.Decoder()
         self.rng = random.Random(seed)
         self.reply_version = reply_version

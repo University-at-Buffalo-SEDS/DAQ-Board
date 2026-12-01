@@ -10,6 +10,12 @@ limits SET_WAVE accepts; STATUS + acquisition health (why a part is not
 running) and each DAC channel's applied waveform; SAMPLE + a reason for every
 invalid MCP3564R entry and the commanded DAC levels; SET_WAVE (0x06).
 
+Minor 3 (no layout change): DAC channel c is the BOARD output OUTc+1, as
+on every other interface (Core/Inc/daq_dac_map.h): 0 = OUT1 = P10 pin 5
+(PA5), 1 = OUT2 = P10 pin 2 (PA4). Before minor 3, c was MCU channel DAC1
+OUTc+1, so 0 drove PA4 / P10 pin 2; the client refuses to drive the DAC of
+such a board (BOARD_OUTPUT_MINOR).
+
 docs/stlink-bench.md is the normative text; Core/Src/daq_bench_proto.c is the
 firmware side. Everything here is pure: no I/O, no clocks.
 """
@@ -22,7 +28,9 @@ from dataclasses import dataclass, field, asdict
 from typing import Any
 
 VERSION = 2
-MINOR = 2
+MINOR = 3
+# First minor whose DAC channel index is the board output (see above).
+BOARD_OUTPUT_MINOR = 3
 SYNC = b"\xA5\x5A"
 HEADER_BYTES = 7
 CRC_BYTES = 4
@@ -113,6 +121,29 @@ AGE_UNKNOWN = 0xFFFF
 MCP_CHANNELS = 9
 ANALOG_VALUES = 17
 DAC_CHANNELS = 2
+
+
+@dataclass(frozen=True)
+class DacOutput:
+    """A board DAC output: its name, P10 pin and the MCU pin behind it."""
+    name: str
+    p10_pin: int
+    mcu_pin: str
+
+
+# Index c = wire channel c (minor >= 3). Mirrors Core/Inc/daq_dac_map.h,
+# which owns the mapping (tests/test_daq_bench_tool.py keeps them equal).
+DAC_OUTPUTS = (DacOutput("OUT1", 5, "PA5"), DacOutput("OUT2", 2, "PA4"))
+
+
+def dac_name(c: int) -> str:
+    return DAC_OUTPUTS[c].name
+
+
+def dac_label(c: int) -> str:
+    """For example 'OUT1 (P10 pin 5, PA5)'."""
+    o = DAC_OUTPUTS[c]
+    return f"{o.name} (P10 pin {o.p10_pin}, {o.mcu_pin})"
 ANALOG_NAMES = (
     "SAR_IN1", "SAR_IN2", "SAR_IN3", "SAR_IN4", "SAR_IN5", "SAR_IN6", "SAR_IN7", "SAR_IN8",
     "ISENSE1_V", "ISENSE2_V", "ISENSE1_A", "ISENSE2_A",
@@ -523,6 +554,17 @@ def default_info(dac_control: bool = True) -> Info:
     return Info(VERSION, 1, DAC_CHANNELS, MCP_CHANNELS, f32(0.10), f32(2.00), f32(3.3), 63, 1240,
                 1000, 10000, 3000, STREAM_MAX_HZ, dac_control, ANALOG_VALUES, PAYLOAD_MAX,
                 2.0, f32(0.05), f32(1.00))
+
+
+def current_info(dac_control: bool = True) -> Info:
+    """default_info() as the current firmware reports it: this minor, with
+    the SET_WAVE waveforms and limits (Core/Inc/daq_dac_wave.h). The
+    simulator's default board."""
+    i = default_info(dac_control)
+    i.minor, i.wave_mask, i.wave_flags = MINOR, 0xFF, FLAG_RAMP_DOWN | FLAG_LOG_SWEEP
+    i.frequency_hz, i.noise_rate_hz = (f32(0.01), 10000.0), (1.0, 200000.0)
+    i.steps, i.dwell_ms, i.sweep_ms, i.duty_q16 = (2, 256), (10, 20000), (100, 600000), (656, 64880)
+    return i
 
 
 # ---- STATUS ---------------------------------------------------------------------

@@ -29,10 +29,15 @@ extern "C" {
  *   1: INFO + bench waveform limits; STATUS + acquisition health and each
  *      DAC channel's applied waveform; SAMPLE + per-channel invalid reason
  *      and commanded DAC levels; SET_WAVE. */
-#define DAQ_BENCH_MINOR 2U
+#define DAQ_BENCH_MINOR 3U
 /*   2: STATUS + KG50 input (and who set it), thread CPU load and the
  *      acquisition cycle time/overruns; SAMPLE + the KG50 input; entry
- *      reason 6 (not selected); SET_KG50. */
+ *      reason 6 (not selected); SET_KG50.
+ *   3: no layout change. DAC channel c is BOARD output OUTc+1
+ *      (daq_dac_map.h: 0 = OUT1 = P10 pin 5/PA5, 1 = OUT2 = P10 pin 2/PA4)
+ *      in SET_DAC, SET_WAVE, DAC_RESULT, STATUS and SAMPLE; before, c was
+ *      MCU channel DAC1 OUTc+1. Hosts must not drive the DAC of an older
+ *      board. */
 #define DAQ_BENCH_HEADER_BYTES 7U
 #define DAQ_BENCH_CRC_BYTES 4U
 #define DAQ_BENCH_PAYLOAD_MAX 320U

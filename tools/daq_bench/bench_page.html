@@ -126,7 +126,8 @@ function buildDacs() {
     const L = limits() || {lo: 0, hi: 0};
     const div = document.createElement("div");
     div.className = "dac";
-    div.innerHTML = `<h3>OUT${c + 1} <span class="small">${c ? "PA5" : "PA4"}</span> <span id="act${c}" class="flag"></span></h3>
+    const o = (state && state.dac_outputs && state.dac_outputs[c]) || {name: `OUT${c + 1}`, p10_pin: "?", mcu_pin: "?"};
+    div.innerHTML = `<h3>${esc(o.name)} <span class="small">P10 pin ${esc(o.p10_pin)}, ${esc(o.mcu_pin)}</span> <span id="act${c}" class="flag"></span></h3>
       <div class="kv" id="kv${c}"></div>
       <div class="ctl">
         <input type="number" id="num${c}" step="0.001" min="${L.lo}" max="${L.hi}" value="${(Math.round((L.lo + L.hi) / 2 * 100) / 100).toFixed(2)}"> V at P10

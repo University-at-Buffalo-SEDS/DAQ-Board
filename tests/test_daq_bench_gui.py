@@ -137,7 +137,10 @@ class DesktopUiTests(unittest.TestCase):
 
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
-        self.board = SimBoard()
+        # The current firmware's INFO without SET_WAVE shapes: a DC-only board.
+        dc_only = P.current_info()
+        dc_only.wave_mask = 0
+        self.board = SimBoard(info=dc_only)
         self.client = BenchClient(SimulatorTransport(self.board), timeout=0.3)
         self.app = BenchApp(self.client, rate_hz=P.STREAM_MAX_HZ, history_s=600,
                             record_dir=Path(self.dir.name), port_name="simulator",

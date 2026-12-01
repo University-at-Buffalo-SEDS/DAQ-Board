@@ -115,8 +115,11 @@ python3 $T --simulate <any command>       # No hardware.
 
 `--json` prints machine-readable output. Exit codes: 0 ok, 1 link/port error,
 2 level refused by the host (nothing sent), 3 refused by the board,
-4 protocol version mismatch. Channel 0 is OUT1/PA4, channel 1 OUT2/PA5. Ctrl-C
-or SIGTERM turns off every output the tool is holding.
+4 protocol version mismatch. Channels are the board's outputs: 0 is OUT1
+(P10 pin 5, PA5), 1 is OUT2 (P10 pin 2, PA4). Firmware older than protocol
+2.3 numbered them by MCU channel (0 = PA4 = P10 pin 2), so the tool refuses
+to drive its DAC; update the firmware. Ctrl-C or SIGTERM turns off every
+output the tool is holding.
 
 ## Desktop UI
 
@@ -264,8 +267,9 @@ strip charts of any selection of channels over 10–600 s, and Record CSV.
   this tool before sending and by the board with result 7; the output is
   unchanged. The setpoint and the applied level are connector volts; the
   data-register and ADC4 readback values are pin volts (connector = gain x
-  pin). Both outputs have a readback: the STM32's internal DAC1_OUT1/OUT2 →
-  ADC4 path, so it measures the DAC pin, not P10 (no ADC on the U19 outputs);
+  pin). Both outputs have a readback: the STM32's internal DAC1 → ADC4 path
+  (OUT1 reads DAC1_OUT2/PA5, OUT2 reads DAC1_OUT1/PA4), so it measures the
+  DAC pin, not P10 (no ADC on the U19 outputs);
   NaN while the output is off. Levels below 0.40 V at the connector (0.20 V at the pin) are outside
   the DAC's specified-accuracy range and may read a few millivolts off.
 - Each output has a lease (1–10 s, default 3 s). The tool repeats the
