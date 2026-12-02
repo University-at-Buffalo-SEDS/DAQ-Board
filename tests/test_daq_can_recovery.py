@@ -36,6 +36,23 @@ class DaqCanRecoveryTests(unittest.TestCase):
         self.assertEqual([a['to_sample'] for a in checks], [1, 2, *range(7, 20)])
         self.assertTrue(all(a['maximum_gain'] == 0 for a in checks))
 
+    def test_fc_exhaustion_is_scoped_to_the_outage_and_bounded(self):
+        topology = self.scene()
+        daq = json.loads((ROOT / 'sim/board.json').read_text())
+        flight = dict(execution=dict(memory_probes=[
+            dict(name='queue_errors', symbol='g_telemetry_queue_errors', maximum=0)]))
+        configure_recovery(topology, daq, flight)
+        self.assertNotIn('maximum', flight['execution']['memory_probes'][0])
+        checks = [a for a in topology['assertions']
+                  if a['node'] == 'flight' and a['probe'] == 'queue_errors']
+        self.assertIn(2, [a.get('maximum') for a in checks])
+        healthy = [a.get('to_sample', a.get('sample')) for a in checks if 'maximum' not in a
+                   or a.get('sample') == 0]
+        self.assertEqual(healthy, [0, 1, 2, *range(7, 20)])
+        with self.assertRaisesRegex(ValueError, 'zero bound'):
+            configure_recovery(self.scene(), json.loads((ROOT / 'sim/board.json').read_text()),
+                               dict(execution=dict(memory_probes=[dict(name='queue_errors')])))
+
     def test_offer_bound_uses_actual_bay_duration_not_standalone_profile(self):
         daq = json.loads((ROOT / "sim/board.json").read_text())
         daq["execution"]["virtual_time_ms"] = 2000

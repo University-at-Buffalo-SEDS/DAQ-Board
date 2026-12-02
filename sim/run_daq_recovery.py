@@ -18,7 +18,7 @@ CONTROL_ACK_MS = 2_500
 MAX_DATA_GAP_MS = 500
 
 
-def configure_recovery(topology: dict, daq: dict) -> None:
+def configure_recovery(topology: dict, daq: dict, flight: dict | None = None) -> None:
     """Scope only the injected DAQ outage and two recovery observations."""
     if (topology.get("virtual_time_ms") != DURATION_MS
             or topology.get("sample_count") != SAMPLES
@@ -48,6 +48,8 @@ def configure_recovery(topology: dict, daq: dict) -> None:
             else:
                 check.update(from_sample=sample - 1, to_sample=sample, maximum_gain=0)
             topology["assertions"].append(check)
+    if flight is not None:
+        scope_peer_outage_exhaustion(topology, flight)
     for name in ("publication_other_refusals", "sdk_snapshot_failures", "sdk_admission_drops"):
         if probes[name].get("maximum") != 0:
             raise ValueError(f"DAQ {name} must remain zero even during the outage")
@@ -75,6 +77,40 @@ def configure_recovery(topology: dict, daq: dict) -> None:
             name=f"Every {board} recovery control round returns its ACK", node="groundstation",
             contains=f"full-bay soak valve command acknowledged: board={board},",
             minimum_occurrences=len(COMMAND_SAMPLES)))
+
+
+# Samples (2 s each) whose interval may hold the FC's ordered-delivery
+# exhaustion caused by the outage: DAQ is off after sample 3 and back after
+# sample 5; an ordered frame sent just before the outage exhausts its retry
+# span (about 4.8 s) by sample 6.
+PEER_EXHAUSTION_SAMPLES = range(3, 7)
+PEER_EXHAUSTION_MAX = 2
+
+
+def scope_peer_outage_exhaustion(topology: dict, flight: dict) -> None:
+    """The FlightComputer's ordered FLIGHT_STATE deliveries include the DAQ
+    (FillSdCard). With the DAQ disconnected for longer than the SDK's retry
+    span, one of them exhausts its retries and queue processing reports it as
+    SEDS_HANDLER_ERROR, which the FC counts in queue_errors. That is the
+    injected outage, not an FC fault: allow it only in the outage-affected
+    intervals, bounded, and keep every other interval at zero."""
+    probes = {probe["name"]: probe for probe in flight["execution"]["memory_probes"]}
+    if probes["queue_errors"].get("maximum") != 0:
+        raise ValueError("Normal FC queue_errors must have its zero bound")
+    probes["queue_errors"].pop("maximum")
+    topology["assertions"].append(dict(
+        name="FC ordered deliveries to the disconnected DAQ exhaust at most twice",
+        node="flight", probe="queue_errors", maximum=PEER_EXHAUSTION_MAX))
+    for sample in range(SAMPLES):
+        if sample in PEER_EXHAUSTION_SAMPLES:
+            continue
+        check = dict(name=f"FC queue_errors healthy interval {sample}", node="flight",
+                     probe="queue_errors")
+        if sample == 0:
+            check.update(sample=0, maximum=0)
+        else:
+            check.update(from_sample=sample - 1, to_sample=sample, maximum_gain=0)
+        topology["assertions"].append(check)
 
 
 def verify_host_recovery(log: str, loadcell_hz: int) -> dict:
@@ -145,12 +181,14 @@ def main() -> None:
         fixture = Path(mount.removesuffix(":/simulation:ro"))
         topology = json.loads((fixture / "topology.json").read_text())
         daq = json.loads((fixture / "daq.json").read_text())
-        configure_recovery(topology, daq)
+        flight = json.loads((fixture / "flight.json").read_text())
+        configure_recovery(topology, daq, flight)
         # Apply the actual build's aggregate submission bound to this fault
         # layout only, retaining every per-interval healthy zero assertion.
         run_full.scope_daq_disconnected_publication_probes(daq, root, args.build_subdir)
         (fixture / "topology.json").write_text(json.dumps(topology, indent=2))
         (fixture / "daq.json").write_text(json.dumps(daq, indent=2))
+        (fixture / "flight.json").write_text(json.dumps(flight, indent=2))
         for path in fixture.iterdir():
             if path.is_file():
                 shutil.copy2(path, output / path.name)
