@@ -86,6 +86,15 @@ class DaqCanRecoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Missing'):
             verify_host_recovery('\n'.join(lines), 40)
 
+    def test_each_loadcell_channel_is_judged_at_its_own_bin_rate(self):
+        from sim.run_daq_recovery import loadcell_report_hz
+        self.assertEqual(loadcell_report_hz(ROOT), (50, 20))
+        log = self.healthy_log().replace('"received": [400, 400', '"received": [500, 200')
+        self.assertEqual(len(verify_host_recovery(log, (50, 20))['windows']), 1)
+        with self.assertRaises(ValueError):
+            verify_host_recovery(log.replace('"received": [500, 200', '"received": [500, 189'),
+                                 (50, 20))
+
     def test_missing_duplicate_late_or_stale_observations_fail(self):
         log = self.healthy_log()
         for broken in [log.replace('latency 50 ms', 'latency 2501 ms', 1),

@@ -113,7 +113,21 @@ def scope_peer_outage_exhaustion(topology: dict, flight: dict) -> None:
         topology["assertions"].append(check)
 
 
-def verify_host_recovery(log: str, loadcell_hz: int) -> dict:
+def loadcell_report_hz(root: Path) -> tuple[int, int]:
+    """KG1000 and KG50 publication rates (Hz) from the firmware's report
+    periods (Core/Inc/daq_rates.h): the fast pair's 20 ms bins and KG50's
+    50 ms bins, one network packet per bin."""
+    text = (root / "Core/Inc/daq_rates.h").read_text()
+    rates = []
+    for name in ("DAQ_FAST_REPORT_US", "DAQ_KG50_REPORT_US"):
+        match = re.search(rf"#define\s+{name}\s+(\d+)U?", text)
+        if not match:
+            raise ValueError(f"{name} not found in daq_rates.h")
+        rates.append(1_000_000 // int(match.group(1)))
+    return rates[0], rates[1]
+
+
+def verify_host_recovery(log: str, loadcell_hz) -> dict:
     """Verify accepted GS data and exact control rounds, not producer counters."""
     acknowledgements = {}
     for board in ("VB", "AB"):
@@ -143,9 +157,10 @@ def verify_host_recovery(log: str, loadcell_hz: int) -> dict:
             raise ValueError("Recovery data observation window was incomplete")
         # This existing observer exports unique SDK-accepted packet counts.
         # Its old 250Hz PASS flag is not a rate oracle for a configured 40Hz
-        # publisher. Require >=95% of the actual configured observer cadence.
+        # publisher. Require >=95% of each channel's publication rate.
+        rates = (loadcell_hz, loadcell_hz) if isinstance(loadcell_hz, int) else loadcell_hz
         for channel in (0, 1):
-            if (window["received"][channel] * 1_000_000 < loadcell_hz * 950 * elapsed
+            if (window["received"][channel] * 1_000_000 < rates[channel] * 950 * elapsed
                     or window["max_gap_ms"][channel] > MAX_DATA_GAP_MS):
                 raise ValueError("Accepted DAQ data did not recover its rate and freshness")
         windows.append(window)
@@ -164,7 +179,9 @@ def main() -> None:
     from sim import run_full
     if json.loads((root / "sim/board.json").read_text())["name"] != "DAQ-Board":
         raise ValueError("DAQ recovery must run from the DAQ repository")
-    observer_hz = int(run_full.daq_loadcell_observer_config()["environment"]["GS_SIM_DAQ_LOADCELL_HZ"])
+    # KG1000 (with the chamber pair) and KG50 publish at their own bin rates
+    # (50 and 20 Hz), not the observer's single nominal cadence.
+    observer_hz = loadcell_report_hz(root)
     suite = os.environ.get("SEDS_FIRMWARE_SIM_SUITE_ROOT", str(root / "build/sim-full-bay"))
     os.environ.update(SEDS_FIRMWARE_SIM_SUITE_ROOT=suite, SEDS_FIRMWARE_SIM_SKIP_BUILD="1",
                       SEDS_FIRMWARE_SIM_NETWORK_TIME_MS=str(DURATION_MS),
