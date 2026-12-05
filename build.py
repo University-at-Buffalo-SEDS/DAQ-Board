@@ -132,7 +132,80 @@ class UI:
         }.get(kind, "•")
 
     def say(self, kind: str, msg: str) -> None:
-        print(f"{self.sym(kind)} {msg}")
+        if _use_color():
+            code = _COLORS.get(kind, "0")
+            body = msg if kind in ("run", "info") else f"\033[{code}m{msg}\033[0m"
+            print(f"\033[1;{code}m{self.sym(kind)}\033[0m {body}", flush=True)
+        else:
+            print(f"{self.sym(kind)} {msg}", flush=True)
+
+
+_COLORS = {"ok": "32", "warn": "33", "err": "31", "run": "36", "info": "34"}
+
+
+def _use_color() -> bool:
+    """ANSI colour on a terminal; off when piped, with NO_COLOR or TERM=dumb."""
+    return sys.stdout.isatty() and "NO_COLOR" not in os.environ and os.environ.get("TERM") != "dumb"
+
+
+# Progress lines a tool prints one per update ("120/254 pages written",
+# "-> Flash page at 0x8001000 erased", "Download [==  ]  42%"): on a
+# terminal they overwrite each other on one line.
+_PROGRESS_RE = re.compile(
+    r"^\s*(\d+\s*/\s*\d+\b.*\b(pages?|bytes|written|erased|sectors?)\b.*"
+    r"|->\s*Flash page at 0x[0-9A-Fa-f]+ erased.*"
+    r"|.*\b\d{1,3}(\.\d+)?\s*%\s*)$")
+
+
+def _run_streamed(cmd, cwd=None, env=None) -> int:
+    """Run cmd and copy its output to the terminal, rewriting progress lines
+    in place (carriage return) instead of one line per update."""
+    proc = subprocess.Popen(cmd, cwd=str(cwd) if cwd else None, env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
+    assert proc.stdout is not None
+    out = sys.stdout
+    in_progress = False
+    buf = ""
+
+    def emit(line: str, final: bool) -> None:
+        nonlocal in_progress
+        if _PROGRESS_RE.match(line):
+            out.write("\r\033[K" + line.rstrip())
+            in_progress = True
+        elif line.strip() or final:
+            if in_progress:
+                out.write("\n")
+                in_progress = False
+            out.write(line.rstrip() + "\n")
+        out.flush()
+
+    while True:
+        chunk = proc.stdout.read(4096)
+        if not chunk:
+            break
+        buf += chunk.decode("utf-8", "replace")
+        parts = re.split(r"\r\n|\r|\n", buf)
+        buf = parts.pop()
+        for line in parts:
+            emit(line, False)
+    if buf:
+        emit(buf, True)
+    if in_progress:
+        out.write("\n")
+        out.flush()
+    return proc.wait()
+
+
+# st-flash SWD clock. Its default is 1.8 MHz; ST-Link V2 runs 4 MHz (V3 up to
+# 24 MHz). Lower it with ST_FLASH_FREQ_KHZ=1800 for a long or noisy SWD cable.
+ST_FLASH_FREQ_KHZ = int(os.environ.get("ST_FLASH_FREQ_KHZ", "4000"))
+
+
+def _st_flash_freq(cmd: list) -> list:
+    """cmd with --freq after the st-flash executable (if not already given)."""
+    if cmd and Path(str(cmd[0])).name == "st-flash" and "--freq" not in cmd:
+        return [cmd[0], "--freq", str(ST_FLASH_FREQ_KHZ), *cmd[1:]]
+    return list(cmd)
 
 
 # ---------------------------
@@ -173,7 +246,12 @@ def which(cmd: str) -> Optional[str]:
 def run(ui: UI, cmd: list[str], cwd: Optional[Path] = None, env: Optional[dict[str, str]] = None) -> None:
     ui.say("run", " ".join(shlex.quote(c) for c in cmd))
     try:
-        subprocess.run(cmd, check=True, cwd=str(cwd) if cwd else None, env=env)
+        if sys.stdout.isatty():
+            code = _run_streamed(cmd, cwd, env)
+            if code:
+                raise subprocess.CalledProcessError(code, cmd)
+        else:
+            subprocess.run(cmd, check=True, cwd=str(cwd) if cwd else None, env=env)
     except FileNotFoundError:
         raise FriendlyError(f"Command not found: {cmd[0]}\n"
                             f"Make sure it's installed and on PATH.")
@@ -884,8 +962,8 @@ def flash_st_flash(ui: UI, bin_path: Path, addr: str, reset: bool,
                                 "stm32prog-cli.")
         ui.say("warn", describe_erase(erase, Path(__file__).resolve().parent))
         for command in launchcore_flash_layout.st_flash_erase_commands(erase):
-            run(ui, command)
-    cmd = ["st-flash"]
+            run(ui, _st_flash_freq(command))
+    cmd = ["st-flash", "--freq", str(ST_FLASH_FREQ_KHZ)]
     if reset:
         cmd.append("--reset")
     cmd += ["write", str(bin_path), addr]
