@@ -115,9 +115,10 @@ class FactoryPersistEraseTests(unittest.TestCase):
                 build.flash_st_flash(mock.Mock(), Path("Board.factory.bin"), "0x08000000", True, erase=erase)
             commands = [call.args[1] for call in run.call_args_list]
             with self.subTest(extra=extra):
+                freq = ["--freq", str(build.ST_FLASH_FREQ_KHZ)]
                 self.assertEqual(commands, [
-                    ["st-flash", "erase", f"0x{META0:08x}", str(size)],
-                    ["st-flash", "--reset", "write", "Board.factory.bin", "0x08000000"],
+                    ["st-flash", *freq, "erase", f"0x{META0:08x}", str(size)],
+                    ["st-flash", *freq, "--reset", "write", "Board.factory.bin", "0x08000000"],
                 ])
 
     def test_old_st_flash_cannot_erase_a_range(self):
@@ -175,7 +176,8 @@ class FactoryPersistEraseTests(unittest.TestCase):
         """cmake/launchcore_flash_layout.py is LaunchCore's tools copy (the
         pinned checkout, when a configured build has fetched it)."""
         ours = (ROOT / "cmake/launchcore_flash_layout.py").read_bytes()
-        for upstream in sorted(ROOT.glob("build/*/_deps/sedslaunchcore-src/tools/launchcore_flash_layout.py")):
+        for upstream in sorted([*ROOT.glob("build/*/_deps/sedslaunchcore-src/tools/launchcore_flash_layout.py"),
+                               *ROOT.glob(".deps/launchcore-*/tools/launchcore_flash_layout.py")]):
             with self.subTest(upstream=str(upstream)):
                 self.assertEqual(ours, upstream.read_bytes())
 

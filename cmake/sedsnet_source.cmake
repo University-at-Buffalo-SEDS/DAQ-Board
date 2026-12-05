@@ -1,6 +1,18 @@
 # Select the requested branch when reachable; preserve a usable local copy when disconnected.
 # A source override is deliberately local and never fetched/reset.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+# Fetched sources live in .deps/ at the repository root, outside build/: they
+# survive `build.py clean` (which removes only build outputs) and are shared
+# by every build type, so an offline build after a clean still has SEDSnet.
+# Online, the selected branch is still fetched every configure.
+set(SEDS_DEPS_DIR "${CMAKE_SOURCE_DIR}/.deps" CACHE PATH
+    "Persistent cache of fetched dependency sources (SEDSnet, LaunchCore)")
+# Cargo's output stays in this build directory (removed by `build.py clean`,
+# never shared between build types) instead of next to the cached source.
+if(NOT DEFINED SEDSNET_ENV_CARGO_TARGET_DIR OR SEDSNET_ENV_CARGO_TARGET_DIR STREQUAL "")
+    set(SEDSNET_ENV_CARGO_TARGET_DIR "${CMAKE_BINARY_DIR}/sedsnet-target" CACHE STRING
+        "Cargo target directory for SEDSnet" FORCE)
+endif()
 set(SEDSNET_GIT_REF "main" CACHE STRING "SEDSnet development branch: main or dev")
 set_property(CACHE SEDSNET_GIT_REF PROPERTY STRINGS main dev)
 if(NOT SEDSNET_GIT_REF MATCHES "^(main|dev)$")
@@ -31,7 +43,8 @@ if(NOT FETCHCONTENT_SOURCE_DIR_SEDSNET)
     endif()
     execute_process(
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/sedsnet_source.py"
-            --cache "${FETCHCONTENT_BASE_DIR}/sedsnet-${SEDSNET_GIT_REF}"
+            --cache "${SEDS_DEPS_DIR}/sedsnet-${SEDSNET_GIT_REF}"
+            --fallback "${FETCHCONTENT_BASE_DIR}/sedsnet-${SEDSNET_GIT_REF}"
             --ref "${SEDSNET_GIT_REF}"
             --repository "${SEDSNET_REPOSITORY}"
             --fallback "${FETCHCONTENT_BASE_DIR}/sedsnet-src"

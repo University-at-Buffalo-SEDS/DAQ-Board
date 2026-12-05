@@ -28,6 +28,7 @@ file(COPY_FILE "${SEDSNET_SCHEMA_FILE}"
 # cryptography included.
 set(_cargo_toml "${SEDSNET_SOURCE_DIR}/Cargo.toml")
 file(READ "${_cargo_toml}" _cargo)
+set(_cargo_original "${_cargo}")
 
 # crc32fast's default slicing-by-16 table consumes 16 KiB of flash. Use the
 # board-owned, wire-compatible 1 KiB table implementation on constrained targets.
@@ -47,11 +48,14 @@ string(REPLACE "${_crc32_dependency}" "${_crc32_direct}" _cargo "${_cargo}")
 # Repair an already prepared/moved checkout's old patch path as well.
 string(REGEX REPLACE "crc32fast = \\{ path = \"[^\"]+\" \\}"
     "crc32fast = { path = \"${_crc32_path}\" }" _cargo "${_cargo}")
-file(WRITE "${_cargo_toml}" "${_cargo}")
 set(_crc32_patch
     "[patch.crates-io]\ncrc32fast = { path = \"${_crc32_path}\" }\n")
 string(FIND "${_cargo}" "[patch.crates-io]" _crc32_already_patched)
 if(_crc32_already_patched EQUAL -1)
     string(APPEND _cargo "\n${_crc32_patch}")
+    endif()
+# Rewriting an unchanged Cargo.toml would give it a new mtime and make Cargo
+# rebuild SEDSnet on every configure: write it only when the content changed.
+if(NOT _cargo STREQUAL _cargo_original)
     file(WRITE "${_cargo_toml}" "${_cargo}")
 endif()

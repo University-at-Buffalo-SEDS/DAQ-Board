@@ -48,6 +48,26 @@ FetchContent_MakeAvailable(sedsnet)
 # before the firmware link step.
 configure_file("${SEDSNET_SCHEMA_FILE}"
                "${sedsnet_SOURCE_DIR}/telemetry_config.json" COPYONLY)
-file(TOUCH "${sedsnet_SOURCE_DIR}/build.rs")
+# build.rs reads the schema and SEDSNET_* settings; touching it makes Cargo
+# rerun it and rebuild SEDSnet. Only when those inputs (or the selected
+# source) changed since this build directory last built it, not every configure.
+file(SHA256 "${SEDSNET_SCHEMA_FILE}" _sedsnet_schema_sha)
+get_cmake_property(_sedsnet_all_vars VARIABLES)
+set(_sedsnet_inputs "${sedsnet_SOURCE_DIR}|${_sedsnet_schema_sha}")
+foreach(_v IN LISTS _sedsnet_all_vars)
+    if(_v MATCHES "^SEDSNET_" AND NOT _v STREQUAL "SEDSNET_DIR")
+        string(APPEND _sedsnet_inputs "|${_v}=${${_v}}")
+    endif()
+endforeach()
+string(SHA256 _sedsnet_inputs_sha "${_sedsnet_inputs}")
+set(_sedsnet_stamp "${CMAKE_BINARY_DIR}/sedsnet-inputs.sha256")
+set(_sedsnet_stamp_old "")
+if(EXISTS "${_sedsnet_stamp}")
+    file(READ "${_sedsnet_stamp}" _sedsnet_stamp_old)
+endif()
+if(NOT _sedsnet_stamp_old STREQUAL _sedsnet_inputs_sha)
+    file(TOUCH "${sedsnet_SOURCE_DIR}/build.rs")
+    file(WRITE "${_sedsnet_stamp}" "${_sedsnet_inputs_sha}")
+endif()
 target_link_libraries(${CMAKE_PROJECT_NAME} sedsnet::sedsnet)
 add_dependencies(${CMAKE_PROJECT_NAME} sedsnet_build)

@@ -14,16 +14,31 @@ foreach(required_var IN ITEMS
     endif()
 endforeach()
 
+# LaunchCore (bootloader) stays pinned to one commit. Its source is cached in
+# .deps/ at the repository root (outside build/, so it survives `build.py
+# clean`): with that commit already there, no network is needed.
+if(NOT DEFINED SEDS_DEPS_DIR)
+    set(SEDS_DEPS_DIR "${CMAKE_SOURCE_DIR}/.deps" CACHE PATH
+        "Persistent cache of fetched dependency sources (SEDSnet, LaunchCore)")
+endif()
+set(_launchcore_tag 125b7dbfc24bb26b0c782a82b4ac257d8ae9e90c)
+set(_launchcore_cache "${SEDS_DEPS_DIR}/launchcore-${_launchcore_tag}")
+if(NOT FETCHCONTENT_SOURCE_DIR_SEDSLAUNCHCORE AND EXISTS "${_launchcore_cache}/cmake/launchcore_stm32.cmake")
+    set(FETCHCONTENT_SOURCE_DIR_SEDSLAUNCHCORE "${_launchcore_cache}")
+endif()
 FetchContent_Declare(
     sedslaunchcore
     GIT_REPOSITORY https://github.com/University-at-Buffalo-SEDS/SEDSLaunchCore.git
     GIT_TAG 125b7dbfc24bb26b0c782a82b4ac257d8ae9e90c
+    SOURCE_DIR "${_launchcore_cache}"
     GIT_SHALLOW FALSE
 )
 FetchContent_GetProperties(sedslaunchcore)
 if(NOT sedslaunchcore_POPULATED)
     FetchContent_Populate(sedslaunchcore)
 endif()
+# build.py and the tools read this to find LaunchCore (signing keys, mkdelta).
+set(SEDS_LAUNCHCORE_SOURCE_DIR "${sedslaunchcore_SOURCE_DIR}" CACHE INTERNAL "LaunchCore source in use")
 include("${CMAKE_SOURCE_DIR}/cmake/launchcore_strict_api.cmake")
 launchcore_require_strict_api("${sedslaunchcore_SOURCE_DIR}")
 include("${sedslaunchcore_SOURCE_DIR}/cmake/launchcore_stm32.cmake")

@@ -40,6 +40,11 @@ from typing import Iterable, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent / "cmake"))
 import launchcore_signing  # noqa: E402  (cmake/launchcore_signing.py)
 import launchcore_flash_layout  # noqa: E402  (cmake/launchcore_flash_layout.py, LaunchCore's tools copy)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import seds_stlink  # noqa: E402  (seds_stlink.py: which ST-Link to flash with)
+
+# STM32 device ID of this board's MCU (the flash refuses any other target).
+EXPECTED_DEVICE_ID = 0x482
 
 
 # ---------------------------
@@ -95,10 +100,23 @@ def clean_generated(build_root: Path, target: Path) -> tuple[list[Path], int]:
                     for info, count in inodes.values() if count >= info.st_nlink)
     for path in present:
         if path.is_dir():
-            shutil.rmtree(path)
+            _rmtree(path)
         else:
             path.unlink()
     return present, reclaimed
+
+
+def _rmtree(path: Path) -> None:
+    """shutil.rmtree that retries when macOS Finder recreates .DS_Store inside
+    the folder while it is being deleted ('Directory not empty')."""
+    for attempt in range(5):
+        try:
+            shutil.rmtree(path)
+            return
+        except OSError:
+            if attempt == 4 or not path.exists():
+                raise
+            time.sleep(0.2)
 
 
 def _supports_unicode() -> bool:
@@ -201,11 +219,19 @@ def _run_streamed(cmd, cwd=None, env=None) -> int:
 ST_FLASH_FREQ_KHZ = int(os.environ.get("ST_FLASH_FREQ_KHZ", "4000"))
 
 
+# The ST-Link flash_selected chose (seds_stlink), for st-flash's --serial.
+_ST_FLASH_SERIAL: Optional[str] = None
+
+
 def _st_flash_freq(cmd: list) -> list:
-    """cmd with --freq after the st-flash executable (if not already given)."""
-    if cmd and Path(str(cmd[0])).name == "st-flash" and "--freq" not in cmd:
-        return [cmd[0], "--freq", str(ST_FLASH_FREQ_KHZ), *cmd[1:]]
-    return list(cmd)
+    """cmd with --freq (and the chosen ST-Link's --serial) after the st-flash
+    executable, unless already given."""
+    if not cmd or Path(str(cmd[0])).name != "st-flash":
+        return list(cmd)
+    extra = [] if "--freq" in cmd else ["--freq", str(ST_FLASH_FREQ_KHZ)]
+    if _ST_FLASH_SERIAL and "--serial" not in cmd:
+        extra += ["--serial", _ST_FLASH_SERIAL]
+    return [cmd[0], *extra, *cmd[1:]]
 
 
 # ---------------------------
@@ -580,7 +606,8 @@ def configure(ui: UI, cfg: BuildConfig) -> None:
 def ensure_test_dependencies(ui: UI, cfg: BuildConfig) -> None:
     """Native tests reuse LaunchCore from a configured build's FetchContent
     cache; a fresh checkout has none, so configure once (no build)."""
-    if not any(cfg.repo_root.glob("build/*/_deps/sedslaunchcore-src/CMakeLists.txt")):
+    if not any(cfg.repo_root.glob("build/*/_deps/sedslaunchcore-src/CMakeLists.txt")) and \
+            not any(cfg.repo_root.glob(".deps/launchcore-*/CMakeLists.txt")):
         configure(ui, cfg)
 
 
@@ -741,10 +768,14 @@ def _cache_value(cache: Path, key: str) -> Optional[str]:
 
 
 def launchcore_source_dir(cfg: BuildConfig) -> Path:
-    configured = _cache_value(
-        cfg.build_dir / "CMakeCache.txt", "FETCHCONTENT_SOURCE_DIR_SEDSLAUNCHCORE"
-    )
-    return Path(configured) if configured else cfg.build_dir / "_deps" / "sedslaunchcore-src"
+    cache = cfg.build_dir / "CMakeCache.txt"
+    configured = (_cache_value(cache, "FETCHCONTENT_SOURCE_DIR_SEDSLAUNCHCORE")
+                  or _cache_value(cache, "SEDS_LAUNCHCORE_SOURCE_DIR"))
+    if configured:
+        return Path(configured)
+    old = cfg.build_dir / "_deps" / "sedslaunchcore-src"
+    cached = sorted((cfg.repo_root / ".deps").glob("launchcore-*"), key=lambda p: p.stat().st_mtime, reverse=True)
+    return old if old.exists() or not cached else cached[0]
 
 
 def sign_application_image(ui: UI, cfg: BuildConfig, app_image: Path, factory: bool = False) -> bool:
@@ -963,7 +994,7 @@ def flash_st_flash(ui: UI, bin_path: Path, addr: str, reset: bool,
         ui.say("warn", describe_erase(erase, Path(__file__).resolve().parent))
         for command in launchcore_flash_layout.st_flash_erase_commands(erase):
             run(ui, _st_flash_freq(command))
-    cmd = ["st-flash", "--freq", str(ST_FLASH_FREQ_KHZ)]
+    cmd = _st_flash_freq(["st-flash"])
     if reset:
         cmd.append("--reset")
     cmd += ["write", str(bin_path), addr]
@@ -976,9 +1007,9 @@ def verify_stm32_target(exe: str, connect: str) -> None:
                            text=True, timeout=30)
     output = re.sub(r"\x1b\[[0-9;]*m", "", probe.stdout + probe.stderr)
     found = re.search(r"Device ID\s*:\s*(0x[0-9a-fA-F]+)", output)
-    if probe.returncode or found is None or int(found.group(1), 16) != 0x482:
+    if probe.returncode or found is None or int(found.group(1), 16) != 0x482:  # 0x482 == EXPECTED_DEVICE_ID
         actual = found.group(1) if found else "unidentified"
-        raise RuntimeError(f"Refusing flash: expected STM32 device 0x482, got {actual}. Check ST-Link wiring.")
+        raise RuntimeError(f"Refusing flash: expected STM32 device 0x{EXPECTED_DEVICE_ID:03x}, got {actual}. Check ST-Link wiring.")
 
 
 def flash_stm32prog_cli(
@@ -996,6 +1027,7 @@ def flash_stm32prog_cli(
         or os.environ.get("STM32_PROGRAMMER_CLI")
         or which("STM32_Programmer_CLI")
         or which("STM32ProgrammerCLI")
+        or seds_stlink.find_cli()
     )
     if exe is None:
         raise FriendlyError("STM32_Programmer_CLI not found.\n"
@@ -1014,8 +1046,20 @@ def flash_stm32prog_cli(
 
 
 def flash_selected(ui: UI, repo_root: Path, args: argparse.Namespace, artifact: BuiltArtifact) -> None:
+    global _ST_FLASH_SERIAL
     method = args.method
     addr = args.addr or artifact.address
+    serial = None
+    if method in ("stm32prog-cli", "st-flash"):
+        # Several ST-Links: this board's MCU, then this repository's firmware,
+        # then ask (seds_stlink.choose). One or none: no question.
+        try:
+            serial = seds_stlink.choose(seds_stlink.find_cli(getattr(args, "stm32prog_cli", None)),
+                                        EXPECTED_DEVICE_ID, artifact.path, int(addr, 0),
+                                        explicit=args.stlink_serial, say=ui.say)
+        except seds_stlink.StlinkError as exc:
+            raise FriendlyError(str(exc)) from exc
+    _ST_FLASH_SERIAL = serial
     erase = flash_erase_plan(repo_root, args, artifact.kind)
     if erase and method in ("st-util", "stlink-gdbserver") and \
             not image_covers_erase(artifact.path, addr, erase):
@@ -1045,7 +1089,7 @@ def flash_selected(ui: UI, repo_root: Path, args: argparse.Namespace, artifact: 
             addr,
             reset=(not args.no_reset),
             stm32prog_cli=args.stm32prog_cli,
-            connect=args.stm32prog_connect,
+            connect=args.stm32prog_connect + (f" sn={serial}" if serial and "sn=" not in args.stm32prog_connect else ""),
             extra_args=sp_args,
             erase=erase,
         )
@@ -1177,7 +1221,7 @@ def make_parser() -> argparse.ArgumentParser:
     f = sub.add_parser("flash", help="Build then flash")
     add_mode_and_common(f)
 
-    f.add_argument("--method", choices=["dfu", "st-flash", "st-util", "stlink-gdbserver", "stm32prog-cli"], default="st-flash",
+    f.add_argument("--method", choices=["dfu", "st-flash", "st-util", "stlink-gdbserver", "stm32prog-cli"], default="stm32prog-cli",
                    help="Flashing method.")
     f.add_argument("--addr", default=None,
                    help="Override the BSP-derived flash address.")
@@ -1207,6 +1251,9 @@ def make_parser() -> argparse.ArgumentParser:
     f.add_argument("--st-util-args", default="", help="Extra args for st-util (quoted string).")
     f.add_argument("--gdbserver", default="ST-LINK_gdbserver", help="GDB server executable (default: ST-LINK_gdbserver)")
     f.add_argument("--gdbserver-args", default="", help="Extra args for gdbserver (quoted string).")
+    f.add_argument("--stlink-serial", default=None, metavar="SN",
+                   help="ST-Link serial to flash with when several are attached (default: this board's "
+                        "MCU, then its running firmware, else ask; env SEDS_STLINK_SERIAL).")
     f.add_argument("--stm32prog-cli", default=None,
                    help="STM32CubeProgrammer CLI executable path (default: env STM32_PROGRAMMER_CLI or PATH).")
     f.add_argument("--stm32prog-connect", default="port=SWD",
