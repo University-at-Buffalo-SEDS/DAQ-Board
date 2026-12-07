@@ -144,7 +144,7 @@ class Minor1Tests(unittest.TestCase):
         self.assertEqual(P.acquisition_problems(None), [])
 
     def test_cli_status_and_read_print_reasons(self):
-        st = P.Status(99, False, False, 0xFF, 0, 3.3, 63, 1240, 0, 10, 2, [
+        st = P.Status(99, False, False, 0xFF, 0, 3.3, 125, 2481, 0, 10, 2, [
             P.DacStatus(True, 1, 0, 0, 77, 1.0, 0.5, 0.5, 0),
             P.DacStatus(False, 0, 0, 0, 0, None, None, None, 0)], acq_fixture(ready=0, board_init_status=2),
             wave_fixture())
@@ -234,7 +234,7 @@ class Minor1Tests(unittest.TestCase):
 
     def test_cli_kg50_and_raw_volts_output(self):
         out = io.StringIO()
-        st = P.Status(99, False, False, 0xFF, 0, 3.3, 63, 1240, 0, 10, 2, [
+        st = P.Status(99, False, False, 0xFF, 0, 3.3, 125, 2481, 0, 10, 2, [
             P.DacStatus(False, 0, 0, 0, 0, None, None, None, 0)] * 2, acq_fixture(ready=3, mcp_init_status=0,
                                                                          mcp_sample_age_ms=1),
             wave_fixture(), P.BoardLoad(0, 0x1, 23.4, 1000, 1, 2, 0))
@@ -286,7 +286,7 @@ class CodecTests(unittest.TestCase):
         info1 = minor1_info()
         self.assertEqual(len(P.encode_info(info1)), P.INFO_BYTES)
         self.assertEqual(P.parse_info(P.encode_info(info1)), info1)
-        st = P.Status(99, True, False, 0xFF, 8, 3.3125, 63, 1240, 0, 10, 2, [
+        st = P.Status(99, True, False, 0xFF, 8, 3.3125, 125, 2481, 0, 10, 2, [
             P.DacStatus(True, 1, 0, 0, 77, 1.25, 0.625244140625, 0.62353515625, 776),
             P.DacStatus(False, 0, 6, 8, 78, None, None, None, 0)])
         raw = P.encode_status(st)
@@ -454,7 +454,7 @@ class SimulatorTests(unittest.TestCase):
         st = client.status().dac[0]
         self.assertTrue(st.active)
         self.assertAlmostEqual(st.setpoint_v, 1.0, places=6)  # Connector volts.
-        self.assertEqual(st.code, 620)  # Pin 0.50 V at gain 2.
+        self.assertEqual(st.code, 1241)  # Pin 1.00 V at gain 1.
         with self.assertRaises(P.LimitError):
             client.set_dac(0, 2.0000011)
 
@@ -510,10 +510,10 @@ class SimulatorTests(unittest.TestCase):
         client, board, _ = sim()
         client.set_dac(0, 1.5)
         s = client.read()
-        # 1.5 V at the connector is 0.75 V at the pin: floor(0.75 * 4095 / 3.3 + 0.5).
-        self.assertEqual(board.dac[0].code, 931)
-        self.assertAlmostEqual(s.dac_output_v[0], 931 * 3.3 / 4095, places=5)
-        self.assertAlmostEqual(s.dac_readback_v[0], 0.75, delta=0.01)  # Pin volts.
+        # At gain 1, 1.5 V at the connector is 1.5 V at the pin: floor(1.5 * 4095 / 3.3 + 0.5).
+        self.assertEqual(board.dac[0].code, 1861)
+        self.assertAlmostEqual(s.dac_output_v[0], 1861 * 3.3 / 4095, places=5)
+        self.assertAlmostEqual(s.dac_readback_v[0], 1.5, delta=0.01)  # Pin volts.
         self.assertAlmostEqual(s.analog_named["SAR_IN1"], 1.5, delta=0.02)  # Jumper from P10.
         self.assertIsNone(s.dac_output_v[1])
         kg = [client.read().mcp[0].calibrated for _ in range(20)]
@@ -614,7 +614,7 @@ class ClientTests(unittest.TestCase):
                 return self.inner.read(timeout)
 
         client.t = Lossy(client.t)
-        self.assertEqual(client.hello().dac_code_hi, 1240)
+        self.assertEqual(client.hello().dac_code_hi, 2481)
 
     def test_stream_keeps_the_session_alive(self):
         client, board, clock = sim()
@@ -1168,7 +1168,7 @@ class WebTests(unittest.TestCase):
                                origin=self.base)
         self.assertEqual(code, 200, body)
         self.assertTrue(body["ok"])
-        self.assertEqual(body["result"]["code"], 776)  # 1.25 V connector = 0.625 V pin.
+        self.assertEqual(body["result"]["code"], 1551)  # 1.25 V connector = 1.25 V pin (gain 1).
         self.assertTrue(self.board.dac[0].active)
 
         sent_before = sum(1 for f in self.board.tx_log if f.type == P.DAC_RESULT)

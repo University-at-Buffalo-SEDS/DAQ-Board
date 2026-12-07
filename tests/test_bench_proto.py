@@ -129,9 +129,9 @@ int main(void){
    * line has been quiet for DAQ_BENCH_STALE_MS, and the request behind it survives. */
   req(DAQ_BENCH_HELLO,1,NULL,0,10); n=poll(10); if(!n){n=poll(10+DAQ_BENCH_STALE_MS);} daq_bench_frame_t r=parse(n);
   assert(r.type==DAQ_BENCH_INFO&&r.seq==1&&r.len==DAQ_BENCH_INFO_BYTES&&r.payload[0]==2&&r.payload[1]==1&&r.payload[3]==9);
-  /* Connector window, gain 2, derived pin window and codes. */
-  assert(rdf(r.payload+4)==0.10f&&rdf(r.payload+8)==2.00f&&rd16(r.payload+16)==63&&rd16(r.payload+18)==1240);
-  assert(rdf(r.payload+32)==2.0f&&rdf(r.payload+36)==0.05f&&rdf(r.payload+40)==1.0f);
+  /* Connector window, the default gain 1, derived pin window and codes. */
+  assert(rdf(r.payload+4)==0.10f&&rdf(r.payload+8)==2.00f&&rd16(r.payload+16)==125&&rd16(r.payload+18)==2481);
+  assert(rdf(r.payload+32)==1.0f&&rdf(r.payload+36)==0.10f&&rdf(r.payload+40)==2.0f);
   assert(rd16(r.payload+26)==20&&r.payload[28]==1&&r.payload[29]==17&&rd16(r.payload+30)==320&&poll(10)==0);
   /* Minor 1: SET_WAVE's waveforms (dc..noise, never arbitrary) and limits, from the engine. */
   {const uint8_t *x=r.payload+44; assert(x[0]==DAQ_BENCH_MINOR&&x[1]==3&&rd16(x+2)==0xFF);
@@ -150,7 +150,7 @@ int main(void){
    uint8_t rate[2]={21,0};req(DAQ_BENCH_STREAM,5,rate,2,30);r=parse(poll(30));assert(r.payload[0]==DAQ_BENCH_ERR_BAD_VALUE);}
   /* STATUS and SAMPLE layouts. */
   req(DAQ_BENCH_GET_STATUS,6,NULL,0,40); r=parse(poll(40));
-  assert(r.type==DAQ_BENCH_STATUS&&r.len==240&&rd32(r.payload)==42&&rdf(r.payload+8)==3.3f&&rd16(r.payload+12)==63&&rd32(r.payload+20)>=5);
+  assert(r.type==DAQ_BENCH_STATUS&&r.len==240&&rd32(r.payload)==42&&rdf(r.payload+8)==3.3f&&rd16(r.payload+12)==125&&rd32(r.payload+20)>=5);
   {const uint8_t *x=r.payload+80; assert(x[0]==DAQ_BENCH_MINOR&&x[1]==1&&x[2]==3&&x[3]==0&&x[4]==4&&x[5]==3&&x[6]==1&&x[7]==0&&rd16(x+8)==0xFF);
    assert(rd32(x+12)==4&&rd32(x+20)==900&&rd32(x+28)==750&&rd32(x+32)==UINT32_MAX&&rd32(x+36)==20&&rd32(x+60)==2);
    const uint8_t *w=r.payload+144+40; assert(w[0]==DAQ_DAC_WAVE_SQUARE&&w[2]==DAQ_DAC_CLAMP_DUTY&&rd16(w+8)==16384&&rdf(w+12)==0.5f&&rdf(w+16)==1.0f&&rdf(w+20)==50.0f);
@@ -172,9 +172,9 @@ int main(void){
   /* Accepted: the reply waits for the DAC service; a second request meanwhile is BUSY. */
   set(1,1,2.0f,300,p);req(DAQ_BENCH_SET_DAC,9,p,12,60);assert(poll(60)==0&&pending==1&&last.volts==2.0f);
   req(DAQ_BENCH_SET_DAC,10,p,12,61);r=parse(poll(61));assert(r.type==0xFF&&r.payload[0]==DAQ_BENCH_ERR_BUSY);
-  r=parse(poll(62));assert(r.type==DAQ_BENCH_DAC_RESULT&&r.seq==9&&r.payload[0]==1&&r.payload[1]==0&&rd16(r.payload+16)==1240&&rdf(r.payload+8)<=2.0f&&rdf(r.payload+8)>1.99f);
+  r=parse(poll(62));assert(r.type==DAQ_BENCH_DAC_RESULT&&r.seq==9&&r.payload[0]==1&&r.payload[1]==0&&rd16(r.payload+16)==2481&&rdf(r.payload+8)<=2.0f&&rdf(r.payload+8)>1.99f);
   set(0,1,0.10f,301,p);req(DAQ_BENCH_SET_DAC,11,p,12,70);assert(poll(70)==0&&poll(71)==0);r=parse(poll(72));
-  assert(r.payload[1]==0&&rd16(r.payload+16)==63&&rdf(r.payload+8)>=0.10f&&rdf(r.payload+8)<0.11f);
+  assert(r.payload[1]==0&&rd16(r.payload+16)==125&&rdf(r.payload+8)>=0.10f&&rdf(r.payload+8)<0.11f);
   /* A service that never answers: timeout result. */
   delay=1000;set(0,1,1.0f,302,p);req(DAQ_BENCH_SET_DAC,12,p,12,100);assert(poll(100)==0&&poll(599)==0);
   r=parse(poll(600));assert(r.payload[1]==DAQ_BENCH_DAC_TIMEOUT);pending=-1;delay=1;
@@ -197,14 +197,14 @@ int main(void){
    wave_req(1,1,DAQ_DAC_WAVE_SQUARE,0.9f,1.05f,50.0f,405,w);w[10]=0x00;w[11]=0x40; /* duty 25 % */
    req(DAQ_BENCH_SET_WAVE,26,w,sizeof w,810);assert(poll(810)==0&&waves==1&&last_wave.channel==1&&last_wave.duty_q16==16384&&last_wave.lease_ms==3000);
    daq_dac_command_t k;daq_bench_wave_command(&last_wave,&k);
-   assert(k.offset_v==0.525f&&k.amplitude_v==0.45f&&k.waveform==DAQ_DAC_WAVE_SQUARE&&k.sequence==405&&k.frequency_hz==50.0f);
+   assert(k.offset_v==1.05f&&k.amplitude_v==0.9f&&k.waveform==DAQ_DAC_WAVE_SQUARE&&k.sequence==405&&k.frequency_hz==50.0f);
    req(DAQ_BENCH_SET_WAVE,27,w,sizeof w,811);r=parse(poll(811));assert(r.type==0xFF&&r.payload[0]==DAQ_BENCH_ERR_BUSY);
    r=parse(poll(812));assert(r.type==DAQ_BENCH_DAC_RESULT&&r.seq==26&&r.payload[0]==1&&r.payload[1]==0&&rd32(r.payload+12)==405);
    /* Off needs no levels; a DC "wave" is a DC level. */
    wave_req(1,0,0,NAN,NAN,NAN,406,w);req(DAQ_BENCH_SET_WAVE,28,w,sizeof w,820);assert(poll(820)==0&&waves==2&&!last_wave.enable);
    assert(poll(821)==0);parse(poll(822));
    wave_req(0,1,DAQ_DAC_WAVE_DC,5.0f,1.0f,0.0f,407,w);daq_bench_set_wave_t d;assert(daq_bench_decode_set_wave(w,sizeof w,&d)==0);
-   daq_bench_wave_command(&d,&k);assert(k.amplitude_v==0.0f&&k.offset_v==0.5f&&daq_dac_check_range(&k)==DAQ_DAC_RESULT_OK);
+   daq_bench_wave_command(&d,&k);assert(k.amplitude_v==0.0f&&k.offset_v==1.0f&&daq_dac_check_range(&k)==DAQ_DAC_RESULT_OK);
    /* Without DAC control (or a glue without set_wave): unavailable. */
    dac_control=0;wave_req(0,1,DAQ_DAC_WAVE_SINE,0.1f,1.0f,10.0f,408,w);req(DAQ_BENCH_SET_WAVE,29,w,sizeof w,830);
    r=parse(poll(830));assert(r.payload[1]==DAQ_BENCH_DAC_UNAVAILABLE);dac_control=1;}
@@ -333,11 +333,11 @@ class HostInteropTests(unittest.TestCase):
         limits = info if isinstance(info, dict) else vars(info)
         self.assertAlmostEqual(limits['dac_min_v'], 0.10, places=6)
         self.assertAlmostEqual(limits['dac_max_v'], 2.00, places=6)
-        self.assertEqual(limits['dac_gain'], 2.0)
-        self.assertAlmostEqual(limits['dac_pin_min_v'], 0.05, places=6)
-        self.assertAlmostEqual(limits['dac_pin_max_v'], 1.00, places=6)
-        self.assertEqual(limits['dac_code_lo'], 63)
-        self.assertEqual(limits['dac_code_hi'], 1240)
+        self.assertEqual(limits['dac_gain'], 1.0)
+        self.assertAlmostEqual(limits['dac_pin_min_v'], 0.10, places=6)
+        self.assertAlmostEqual(limits['dac_pin_max_v'], 2.00, places=6)
+        self.assertEqual(limits['dac_code_lo'], 125)
+        self.assertEqual(limits['dac_code_hi'], 2481)
         self.assertTrue(limits['dac_control'])
         self.assertEqual(r[1][0].type, p.STATUS)
         st = p.parse_status(r[1][0].payload)

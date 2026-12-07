@@ -51,9 +51,9 @@ int main(void){
   /* Codes round to nearest and saturate at the output limit (NaN is the low end). */
   assert(daq_dac_volts_to_code(0.0f)==DAQ_DAC_CODE_LO&&daq_dac_volts_to_code(-1)==DAQ_DAC_CODE_LO&&daq_dac_volts_to_code(NAN)==DAQ_DAC_CODE_LO);
   assert(daq_dac_volts_to_code(3.3f)==DAQ_DAC_CODE_HI&&daq_dac_volts_to_code(9)==DAQ_DAC_CODE_HI&&daq_dac_volts_to_code(INFINITY)==DAQ_DAC_CODE_HI);
-  /* Pin volts (gain 2: half the connector level). Mid-scale 1.65 V is past
-   * the 1.00 V pin limit and saturates; 0.825 V is code 1024. */
-  assert(daq_dac_wave_volts_to_code(1.65)==DAQ_DAC_CODE_HI&&daq_dac_wave_volts_to_code(0.825)==1024&&daq_dac_volts_to_code(0.825f)==1024);
+  /* Pin volts (gain 1: the connector level). 2.50 V is past the 2.00 V pin
+   * limit and saturates; 0.825 V is code 1024. */
+  assert(daq_dac_wave_volts_to_code(2.5)==DAQ_DAC_CODE_HI&&daq_dac_wave_volts_to_code(0.825)==1024&&daq_dac_volts_to_code(0.825f)==1024);
   /* Sine at 10 Hz: 256 samples x 10 Hz = 2560 S/s, exactly 62500 counts of 160 MHz. */
   daq_dac_command_t k=cmd(0,1,DAQ_DAC_WAVE_SINE,0.25f,0.5f,10.0f);
   daq_dac_clamp(&k,&c); assert(daq_dac_plan(&c,160000000U,&p,t,NULL)==0);
@@ -92,9 +92,9 @@ int main(void){
   /* Second layer only (daq_dac_check_range refuses these first). */
   k.offset_v=-2; assert(daq_dac_clamp(&k,&c)==DAQ_DAC_CLAMP_OFFSET&&c.offset_v==(float)DAQ_DAC_MIN_V);
   k.offset_v=5; assert(daq_dac_clamp(&k,&c)==DAQ_DAC_CLAMP_OFFSET&&c.offset_v==(float)DAQ_DAC_MAX_V);
-  /* Amplitude limited by the nearer edge of the 0.05-1.00 V pin window; negative is zero. */
-  k=cmd(0,1,DAQ_DAC_WAVE_SINE,2.0f,0.5f,1.0f); assert(daq_dac_clamp(&k,&c)==DAQ_DAC_CLAMP_AMPLITUDE&&near(c.amplitude_v,0.45f,1e-6f));
-  k.offset_v=0.95f; daq_dac_clamp(&k,&c); assert(near(c.amplitude_v,0.05f,1e-6f));
+  /* Amplitude limited by the nearer edge of the 0.10-2.00 V pin window (gain 1); negative is zero. */
+  k=cmd(0,1,DAQ_DAC_WAVE_SINE,2.0f,0.5f,1.0f); assert(daq_dac_clamp(&k,&c)==DAQ_DAC_CLAMP_AMPLITUDE&&near(c.amplitude_v,0.40f,1e-6f));
+  k.offset_v=1.95f; daq_dac_clamp(&k,&c); assert(near(c.amplitude_v,0.05f,1e-6f));
   k.amplitude_v=-1; assert(daq_dac_clamp(&k,&c)==DAQ_DAC_CLAMP_AMPLITUDE&&c.amplitude_v==0);
   k=cmd(0,1,DAQ_DAC_WAVE_SQUARE,2.0f,9.0f,1.0f); assert(daq_dac_clamp(&k,&c)==(DAQ_DAC_CLAMP_OFFSET|DAQ_DAC_CLAMP_AMPLITUDE)&&c.amplitude_v==0);
   /* The output never leaves [min,max] for any wave. */

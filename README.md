@@ -165,22 +165,22 @@ rows `dac_ch1_*`, bench protocol, tools):
 MCU channel.
 
 - **Output gain.** Connector volts = `DAQ_DAC_OUTPUT_GAIN` x DAC-pin volts,
-  a build option (CMake `-DDAQ_DAC_OUTPUT_GAIN=<1..4>`, default **2**, the
-  planned x2 U19 rework). The pin window and the DAC codes derive from it:
-  at gain 2 the pin is held to **0.05–1.00 V**, codes **63–1240** of 4095 at
-  the nominal 3.3 V VDDA (gain 1 would give 0.10–2.00 V and 125–2481).
-  Before the rework U19 latches to a rail regardless of the code, so 2 is
-  also the safe value then.
-- **Danger: never build gain 1 for a reworked board.** With gain 1 the pin
-  may reach 2.00 V, and a x2 U19 then puts up to **4.00 V on P10**, twice the
-  limit, into whatever input is looped there. Gain 1 is only for a board
-  whose P10 really follows the pin 1:1, and must never become the default.
-  CMake warns whenever the gain is not 2, and `tools/daq_bench info` shows
-  the gain the board was built with. GroundStation divides by its own gain
-  (`backend/src/daq_dac/model.rs` `BUFFER_GAIN`, 2): keep the two equal.
+  a build option (CMake `-DDAQ_DAC_OUTPUT_GAIN=<1..4>`, default **1**). The
+  DAQ hardware is unreworked (no x2 U19 rework), so connector volts = pin
+  volts and the 0.10–2.00 V limit applies at the pin and the connector
+  alike: codes **125–2481** of 4095 at the nominal 3.3 V VDDA. Per the
+  schematic review the unreworked U19 is wired with positive feedback and
+  may latch to a rail; verify P10 with a meter before looping it into an
+  analog input (docs/dac-validation.md).
+- **If a board is ever reworked to a x2 U19, build it with gain 2** (pin
+  0.05–1.00 V, codes 63–1240). Building gain 1 for a reworked board would
+  let P10 reach **4.00 V**, twice the limit, into whatever input is looped
+  there. CMake warns whenever the gain is not 1, and `tools/daq_bench info`
+  shows the gain the board was built with. GroundStation divides by its own
+  gain (`backend/src/daq_dac/model.rs` `BUFFER_GAIN`, 1): keep the two equal.
 - Accuracy: with the output buffer on, the datasheet specifies DAC accuracy
-  from 0.2 V at the pin, so at gain 2 levels of 0.10–0.40 V at the connector
-  (0.05–0.20 V at the pin) are allowed but may read a few millivolts off.
+  from 0.2 V at the pin, so at gain 1 levels of 0.10–0.20 V are allowed but
+  may read a few millivolts off.
 - A request whose levels leave the limit (DC level, or offset -/+ amplitude
   for any waveform) is **refused** with result 7 (`OUT_OF_RANGE`) and the
   output is left unchanged: 0.10 and 2.00 V are accepted, 0.0999 and 2.0001 V

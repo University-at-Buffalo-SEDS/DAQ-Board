@@ -11,21 +11,21 @@ from test_dac_validation import GLUE, ROOT, STUBS, run_c
 SOURCES = [ROOT / 'Core/Src/daq_dac_control.c', ROOT / 'Core/Src/daq_dac_wave.c']
 INCLUDES = [ROOT / 'Core/Inc']
 
-# Golden vectors (pin volts; at the default gain 2 the connector sees twice
-# these, e.g. 1.05 +/- 0.95 V): (name, waveform, flags, amplitude, offset, frequency, phase,
+# Golden vectors (pin volts; at the default gain 1 the connector sees the
+# same, 1.05 +/- 0.95 V, the whole connector window): (name, waveform, flags, amplitude, offset, frequency, phase,
 # duty, steps, dwell_ms, frequency_stop, sweep_ms) -> (samples, psc, arr, CRC).
 # GroundStation26 backend/src/daq_dac/waveform.rs asserts the same values.
 GOLDEN = [
-    ('sine10', 'SINE', 0, 0.475, 0.525, 10.0, 0, 32768, 0, 0, 0.0, 0, 256, 0, 62499, 0xB4861FE6),
-    ('sine123p90', 'SINE', 0, 0.475, 0.525, 123.4, 16384, 32768, 0, 0, 0.0, 0, 236, 0, 5493, 0x4994BE4A),
-    ('square50d25', 'SQUARE', 0, 0.475, 0.525, 50.0, 0, 16384, 0, 0, 0.0, 0, 256, 0, 12499, 0xF12AEFB8),
-    ('tri1', 'TRIANGLE', 0, 0.475, 0.525, 1.0, 0, 32768, 0, 0, 0.0, 0, 256, 9, 62499, 0x1C24A88D),
-    ('saw7777', 'SAWTOOTH', 0, 0.475, 0.525, 7777.0, 0, 32768, 0, 0, 0.0, 0, 18, 0, 1142, 0xD23F3AF7),
-    ('sawdown2p5', 'SAWTOOTH', 1, 0.475, 0.525, 2.5, 0, 32768, 0, 0, 0.0, 0, 256, 3, 62499, 0xD8E5CFBE),
-    ('stair11', 'STAIRCASE', 0, 0.475, 0.525, 0.0, 0, 32768, 11, 500, 0.0, 0, 11, 1249, 63999, 0xCBEAB606),
-    ('noise1k', 'NOISE', 0, 0.25, 0.525, 1000.0, 0, 32768, 0, 0, 0.0, 0, 256, 3, 39999, 0x8DC0DA1C),
-    ('chirp10to1k', 'CHIRP', 0, 0.475, 0.525, 10.0, 0, 32768, 0, 0, 1000.0, 10000, 200, 1, 39999, 0x73B0C7C7),
-    ('dc0p625', 'DC', 0, 0.0, 0.625, 0.0, 0, 32768, 0, 0, 0.0, 0, 1, 0, 0, 0x1009C94D),
+    ('sine10', 'SINE', 0, 0.95, 1.05, 10.0, 0, 32768, 0, 0, 0.0, 0, 256, 0, 62499, 0xE78D1CA2),
+    ('sine123p90', 'SINE', 0, 0.95, 1.05, 123.4, 16384, 32768, 0, 0, 0.0, 0, 236, 0, 5493, 0xA0BC4852),
+    ('square50d25', 'SQUARE', 0, 0.95, 1.05, 50.0, 0, 16384, 0, 0, 0.0, 0, 256, 0, 12499, 0xEA59EBFD),
+    ('tri1', 'TRIANGLE', 0, 0.95, 1.05, 1.0, 0, 32768, 0, 0, 0.0, 0, 256, 9, 62499, 0xBCF4F94F),
+    ('saw7777', 'SAWTOOTH', 0, 0.95, 1.05, 7777.0, 0, 32768, 0, 0, 0.0, 0, 18, 0, 1142, 0x587B142D),
+    ('sawdown2p5', 'SAWTOOTH', 1, 0.95, 1.05, 2.5, 0, 32768, 0, 0, 0.0, 0, 256, 3, 62499, 0x62B6ECBB),
+    ('stair11', 'STAIRCASE', 0, 0.95, 1.05, 0.0, 0, 32768, 11, 500, 0.0, 0, 11, 1249, 63999, 0x0FEA7B9F),
+    ('noise1k', 'NOISE', 0, 0.5, 1.05, 1000.0, 0, 32768, 0, 0, 0.0, 0, 256, 3, 39999, 0x719BBB61),
+    ('chirp10to1k', 'CHIRP', 0, 0.95, 1.05, 10.0, 0, 32768, 0, 0, 1000.0, 10000, 200, 1, 39999, 0xB4D28B86),
+    ('dc1p25', 'DC', 0, 0.0, 1.25, 0.0, 0, 32768, 0, 0, 0.0, 0, 1, 0, 0, 0x2F22AB05),
 ]
 
 HEADER = r'''
@@ -78,24 +78,24 @@ int main(void){
     def test_shapes_duty_phase_ramp_direction_and_noise(self):
         run_c(self, HEADER + r'''
 int main(void){
-  uint16_t t[DAQ_DAC_ARB_LEN_MAX]; daq_dac_wave_params_t p={.waveform=DAQ_DAC_WAVE_SQUARE,.duty_q16=16384,.amplitude_v=0.475f,.offset_v=0.525f};
+  uint16_t t[DAQ_DAC_ARB_LEN_MAX]; daq_dac_wave_params_t p={.waveform=DAQ_DAC_WAVE_SQUARE,.duty_q16=16384,.amplitude_v=0.95f,.offset_v=1.05f};
   /* Square at 25 % duty on 64 samples: 16 high, 48 low. */
-  assert(!daq_dac_wave_fill(&p,64,t));unsigned high=0;for(int i=0;i<64;i++)high+=t[i]>651;assert(high==16&&t[0]>651&&t[16]<651);
+  assert(!daq_dac_wave_fill(&p,64,t));unsigned high=0;for(int i=0;i<64;i++)high+=t[i]>1303;assert(high==16&&t[0]>1303&&t[16]<1303);
   /* Quarter-turn phase moves a sine's peak to sample 0. */
   p.waveform=DAQ_DAC_WAVE_SINE;p.phase_q16=16384;assert(!daq_dac_wave_fill(&p,64,t));
-  assert(t[0]==daq_dac_wave_volts_to_code((double)0.525f+(double)0.475f)&&t[32]==daq_dac_wave_volts_to_code((double)0.525f-(double)0.475f));
+  assert(t[0]==daq_dac_wave_volts_to_code((double)1.05f+(double)0.95f)&&t[32]==daq_dac_wave_volts_to_code((double)1.05f-(double)0.95f));
   /* Sawtooth rises from the minimum; ramp-down falls from the maximum. */
   p.phase_q16=0;p.waveform=DAQ_DAC_WAVE_SAWTOOTH;assert(!daq_dac_wave_fill(&p,32,t));
   for(int i=1;i<32;i++){assert(t[i]>t[i-1]);}
-  assert(t[0]==daq_dac_wave_volts_to_code((double)0.525f-(double)0.475f));
+  assert(t[0]==daq_dac_wave_volts_to_code((double)1.05f-(double)0.95f));
   p.flags=DAQ_DAC_FLAG_RAMP_DOWN;assert(!daq_dac_wave_fill(&p,32,t));
   for(int i=1;i<32;i++){assert(t[i]<t[i-1]);}
-  assert(t[0]==daq_dac_wave_volts_to_code((double)0.525f+(double)0.475f));
+  assert(t[0]==daq_dac_wave_volts_to_code((double)1.05f+(double)0.95f));
   /* Noise: fixed seed, so the sequence repeats exactly; it spans the range with a near-zero mean. */
   p.flags=0;p.waveform=DAQ_DAC_WAVE_NOISE;uint16_t u[256];assert(!daq_dac_wave_fill(&p,256,t)&&!daq_dac_wave_fill(&p,256,u));
   assert(!memcmp(t,u,sizeof u));double sum=0;uint16_t lo=4095,hi=0;
   for(int i=0;i<256;i++){sum+=daq_dac_wave_code_to_volts(t[i]);if(t[i]<lo)lo=t[i];if(t[i]>hi)hi=t[i];}
-  assert(fabs(sum/256-0.525)<0.05&&lo<daq_dac_wave_volts_to_code(0.15)&&hi>daq_dac_wave_volts_to_code(0.9));
+  assert(fabs(sum/256-1.05)<0.1&&lo<daq_dac_wave_volts_to_code(0.3)&&hi>daq_dac_wave_volts_to_code(1.8));
   /* An arbitrary waveform has no built-in table. */
   p.waveform=DAQ_DAC_WAVE_ARBITRARY;assert(daq_dac_wave_fill(&p,256,t)==-1);
   puts("ok");return 0;}''', INCLUDES, SOURCES)
@@ -159,7 +159,7 @@ int main(void){
   assert(fabs(daq_dac_wave_chirp_hz(10,1000,10000,DAQ_DAC_FLAG_LOG_SWEEP,5000)-100)<0.01);
   assert(fabs(daq_dac_wave_chirp_hz(1000,10,10000,0,2500)-752.5)<1e-9);
   daq_dac_config_t c; daq_dac_plan_t p; uint16_t t[DAQ_DAC_ARB_LEN_MAX];
-  daq_dac_command_t k=cmd(DAQ_DAC_WAVE_CHIRP,0.475f,0.525f,10);k.frequency_stop_hz=1000;k.sweep_ms=10000;daq_dac_clamp(&k,&c);
+  daq_dac_command_t k=cmd(DAQ_DAC_WAVE_CHIRP,0.95f,1.05f,10);k.frequency_stop_hz=1000;k.sweep_ms=10000;daq_dac_clamp(&k,&c);
   assert(!daq_dac_plan(&c,CLK,&p,t,NULL)&&p.samples==200&&p.actual_frequency_hz==10.0f);
   uint16_t psc,arr;float f;
   for(uint32_t ms=0;ms<30000;ms+=DAQ_DAC_CHIRP_STEP_MS){assert(!daq_dac_chirp_retune(&c,p.samples,CLK,ms,&psc,&arr,&f));
@@ -172,16 +172,16 @@ int main(void){
 
 class UploadTests(unittest.TestCase):
     def test_golden_shape_vector(self):
-        # A 64-sample triangle shape, amplitude 0.475 V, offset 0.525 V (pin), 100 Hz, phase 90 deg.
+        # A 64-sample triangle shape, amplitude 0.95 V, offset 1.05 V (pin), 100 Hz, phase 90 deg.
         # GroundStation26 waveform.rs asserts the same CRCs.
         run_c(self, HEADER + r'''
 static int16_t buf[DAQ_DAC_ARB_LEN_MAX];
 int main(void){daq_dac_table_t t;daq_dac_table_init(&t,buf);
   for(int i=0;i<64;i++){double x=i/64.0;double y=x<0.5?-1+4*x:3-4*x;buf[i]=(int16_t)floor(32767.0*y+0.5);}
   t.state=DAQ_DAC_TABLE_READY;t.len=64;t.crc=daq_dac_wave_crc32((const uint16_t*)buf,64);assert(t.crc==0x79119F9Eu);
-  daq_dac_command_t k=cmd(DAQ_DAC_WAVE_ARBITRARY,0.475f,0.525f,100.0f);k.phase_q16=16384;k.table_len=64;k.table_crc=t.crc;
+  daq_dac_command_t k=cmd(DAQ_DAC_WAVE_ARBITRARY,0.95f,1.05f,100.0f);k.phase_q16=16384;k.table_len=64;k.table_crc=t.crc;
   daq_dac_config_t c;daq_dac_plan_t p;uint16_t o[DAQ_DAC_ARB_LEN_MAX];daq_dac_clamp(&k,&c);
-  assert(!daq_dac_plan(&c,CLK,&p,o,&t)&&p.samples==64&&p.psc==0&&p.arr==24999&&p.table_crc==0x4AA328B7u);
+  assert(!daq_dac_plan(&c,CLK,&p,o,&t)&&p.samples==64&&p.psc==0&&p.arr==24999&&p.table_crc==0xF66FA212u);
   puts("ok");return 0;}''', INCLUDES, SOURCES)
 
     def test_chunked_upload_with_crc(self):
@@ -247,7 +247,7 @@ int main(void){
   /* A 64-sample normalized sine shape. */
   for(int i=0;i<64;i++)buf[i]=(int16_t)floor(32767.0*daq_dac_wave_sin_turns(i/64.0)+0.5);
   const uint32_t shape_crc=daq_dac_wave_crc32((const uint16_t*)buf,64);
-  daq_dac_command_t k=cmd(DAQ_DAC_WAVE_ARBITRARY,0.475f,0.525f,100);k.table_len=64;k.table_crc=shape_crc;
+  daq_dac_command_t k=cmd(DAQ_DAC_WAVE_ARBITRARY,0.95f,1.05f,100);k.table_len=64;k.table_crc=shape_crc;
   /* No shape, or not verified: refused, nothing starts. */
   assert(daq_dac_ctrl_command(&s,&k,&t,true,1,0,a)==DAQ_DAC_RESULT_TABLE_MISMATCH&&a[0]==0&&!s.ch[0].active);
   assert(daq_dac_ctrl_command(&s,&k,NULL,true,1,0,a)==DAQ_DAC_RESULT_TABLE_MISMATCH);
@@ -260,8 +260,8 @@ int main(void){
   uint16_t p1[DAQ_DAC_ARB_LEN_MAX],p2[DAQ_DAC_ARB_LEN_MAX]; daq_dac_plan_t p,q;
   assert(!daq_dac_plan(&s.ch[0].config,CLK,&p,p1,&t));
   assert(p.samples==64&&p.actual_frequency_hz==100.0f&&p.update_hz==6400.0f&&p.table_crc==daq_dac_wave_crc32(p1,64));
-  /* offset + amplitude x shape: the peak is 1.0 V at the pin, the trough 0.05 V. */
-  assert(p1[16]==daq_dac_wave_volts_to_code((double)0.525f+(double)0.475f)&&p1[48]==daq_dac_wave_volts_to_code((double)0.525f-(double)0.475f));
+  /* offset + amplitude x shape: the peak is 2.0 V at the pin, the trough 0.10 V. */
+  assert(p1[16]==daq_dac_wave_volts_to_code((double)1.05f+(double)0.95f)&&p1[48]==daq_dac_wave_volts_to_code((double)1.05f-(double)0.95f));
   daq_dac_ctrl_started(&s,0,&p,true);
   /* Same shape at another amplitude, offset and frequency: rescaled and retimed. */
   daq_dac_command_t k2=k;k2.amplitude_v=0.125f;k2.offset_v=0.75f;k2.frequency_hz=1000;
@@ -313,9 +313,9 @@ int main(void){
   table_op(DAQ_DAC_TABLE_OP_DATA,32,42,32,src); table_op(DAQ_DAC_TABLE_OP_COMMIT,96,42,crc,NULL); tick();
   assert(tb[0]==DAQ_DAC_TABLE_READY&&u32(tb+12)==crc&&tb[16]==7);
   /* Play it on channel 1 (board OUT2 = PA4 = DAC1 OUT1, TIM7, GPDMA10): DMA reads 96 scaled half-words; the first code is preloaded. */
-  arb(1,0.475f,0.525f,50,crc,5); tick();
+  arb(1,0.95f,1.05f,50,crc,5); tick();
   assert(on(1)&&dma_on(1)&&tim_on(1)&&mock_dma[0].CBR1==96*2);
-  assert(mock_dac.DOR1==daq_dac_wave_volts_to_code((double)0.525f+(double)0.475f*(-32767/32767.0)));
+  assert(mock_dac.DOR1==daq_dac_wave_volts_to_code((double)1.05f+(double)0.95f*(-32767/32767.0)));
   /* Rescale without any upload: a new amplitude restarts from the same shape. */
   arb(1,0.25f,0.75f,100,crc,6); tick();
   assert(on(1)&&mock_dac.DOR1==daq_dac_wave_volts_to_code((double)0.75f-(double)0.25f)&&(mock_tim[0].PSC+1)*(mock_tim[0].ARR+1)==16667u);
@@ -381,7 +381,7 @@ class GlueTests(unittest.TestCase):
         for name, *_rest, crc in GOLDEN:
             self.assertIn(f'{crc:08X}', doc, name)
         self.assertIn('79119F9E', doc)
-        self.assertIn('4AA328B7', doc)
+        self.assertIn('F66FA212', doc)
 
 
 if __name__ == '__main__':

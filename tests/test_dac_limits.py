@@ -1,5 +1,6 @@
-"""DAC output limit (0.10-2.00 V at the P10 connector, 0.05-1.00 V at the pin
-with the default output gain 2): volts<->code conversion, request
+"""DAC output limit (0.10-2.00 V at the P10 connector, and at the pin too
+with the default output gain 1; 0.05-1.00 V at the pin in a gain-2 build
+for a x2 U19 rework): volts<->code conversion, request
 refusal, the measured-VDDA write guard, and the ST-Link bench ownership rules
 (network priority, lease, no takeover), on the pure logic and on the
 production glue with register mocks."""
@@ -17,43 +18,48 @@ class ConversionAndRangeTests(unittest.TestCase):
     def test_limits_codes_and_conversion(self):
         run_c(self, CONTROL + r'''
 int main(void){
-  /* The connector limit, the default gain 2, and the pin and code windows
-   * derived from them on the real 12-bit / 3.3 V scale. */
-  assert(DAQ_DAC_OUTPUT_GAIN==2&&DAQ_DAC_CONNECTOR_MIN_V==0.10&&DAQ_DAC_CONNECTOR_MAX_V==2.00);
-  assert(DAQ_DAC_MIN_V==0.05&&DAQ_DAC_MAX_V==1.00&&DAQ_DAC_CODE_LO==63&&DAQ_DAC_CODE_HI==1240);
+  /* The connector limit, the default gain 1 (unreworked hardware), and the
+   * pin and code windows derived from them on the real 12-bit / 3.3 V scale. */
+  assert(DAQ_DAC_OUTPUT_GAIN==1&&DAQ_DAC_CONNECTOR_MIN_V==0.10&&DAQ_DAC_CONNECTOR_MAX_V==2.00);
+  assert(DAQ_DAC_MIN_V==0.10&&DAQ_DAC_MAX_V==2.00&&DAQ_DAC_CODE_LO==125&&DAQ_DAC_CODE_HI==2481);
   assert(daq_dac_wave_code_to_volts(DAQ_DAC_CODE_LO)>=DAQ_DAC_MIN_V&&daq_dac_wave_code_to_volts(DAQ_DAC_CODE_LO-1)<DAQ_DAC_MIN_V);
   assert(daq_dac_wave_code_to_volts(DAQ_DAC_CODE_HI)<=DAQ_DAC_MAX_V&&daq_dac_wave_code_to_volts(DAQ_DAC_CODE_HI+1)>DAQ_DAC_MAX_V);
   /* Saturation: nothing converts outside the window, NaN/inf/negative included. */
   const double probe[]={-1e9,-1,0,0.0499,0.05,0.0508,0.1,0.5,0.9993,1.0,1.0001,1.65,2.0,2.5,3.3,1e9,NAN,INFINITY,-INFINITY};
   for(unsigned i=0;i<sizeof probe/sizeof probe[0];i++){uint16_t c=daq_dac_wave_volts_to_code(probe[i]);
     assert(c>=DAQ_DAC_CODE_LO&&c<=DAQ_DAC_CODE_HI);}
-  assert(daq_dac_wave_volts_to_code(0.05)==DAQ_DAC_CODE_LO&&daq_dac_wave_volts_to_code(1.0)==DAQ_DAC_CODE_HI);
+  assert(daq_dac_wave_volts_to_code(0.10)==DAQ_DAC_CODE_LO&&daq_dac_wave_volts_to_code(2.0)==DAQ_DAC_CODE_HI);
+  assert(daq_dac_wave_volts_to_code(0.05)==DAQ_DAC_CODE_LO);
   assert(daq_dac_wave_volts_to_code(0.5)==620&&fabs(daq_dac_wave_code_to_volts(620)-0.5)<0.001);
+  assert(daq_dac_wave_volts_to_code(1.0)==1241);
   /* Round trip inside the window is within half a code. */
-  for(double vv=0.06;vv<0.99;vv+=0.0071){uint16_t c=daq_dac_wave_volts_to_code(vv);
+  for(double vv=0.11;vv<1.99;vv+=0.0142){uint16_t c=daq_dac_wave_volts_to_code(vv);
     assert(fabs(daq_dac_wave_code_to_volts(c)-vv)<=0.5*3.3/4095+1e-12);}
-  /* Connector <-> pin conversion is exact at gain 2. */
-  assert(daq_dac_connector_to_pin(2.0f)==1.0f&&daq_dac_connector_to_pin(0.1f)*2.0f==0.1f&&daq_dac_pin_to_connector(0.5f)==1.0f);
+  /* Connector <-> pin conversion is the identity at gain 1. */
+  assert(daq_dac_connector_to_pin(2.0f)==2.0f&&daq_dac_connector_to_pin(0.1f)==0.1f&&daq_dac_pin_to_connector(0.5f)==0.5f);
   puts("ok");return 0;}''', [ROOT / 'Core/Inc'], SOURCES)
 
     def test_gain_is_a_build_option(self):
-        # Gain 1 (only for a board whose P10 follows the pin 1:1): the pin
-        # window becomes the connector window and the codes 125..2481.
+        # Gain 2 (only for a board with the x2 U19 rework): the pin window
+        # becomes half the connector window and the codes 63..1240.
         # Every unit gets the define, as the CMake option does.
         run_c(self, CONTROL + r'''
 int main(void){
-  assert(DAQ_DAC_MIN_V==0.10&&DAQ_DAC_MAX_V==2.00&&DAQ_DAC_CODE_LO==125&&DAQ_DAC_CODE_HI==2481);
-  daq_dac_command_t k=cmd(0,1,DAQ_DAC_WAVE_DC,0,2.0f,0); assert(daq_dac_check_range(&k)==0);
-  k.offset_v=2.0001f; assert(daq_dac_check_range(&k)==DAQ_DAC_RESULT_OUT_OF_RANGE);
-  puts("ok");return 0;}''', [ROOT / 'Core/Inc'], SOURCES, defines=['DAQ_DAC_OUTPUT_GAIN=1'])
-        # The build option defaults to the safe gain 2, warns otherwise, and
-        # the danger of gain 1 on a reworked board is documented.
+  assert(DAQ_DAC_MIN_V==0.05&&DAQ_DAC_MAX_V==1.00&&DAQ_DAC_CODE_LO==63&&DAQ_DAC_CODE_HI==1240);
+  daq_dac_command_t k=cmd(0,1,DAQ_DAC_WAVE_DC,0,1.0f,0); assert(daq_dac_check_range(&k)==0);
+  k.offset_v=1.0001f; assert(daq_dac_check_range(&k)==DAQ_DAC_RESULT_OUT_OF_RANGE);
+  k.offset_v=0.05f; assert(daq_dac_check_range(&k)==0);
+  /* Connector <-> pin conversion is exact at gain 2. */
+  assert(daq_dac_connector_to_pin(2.0f)==1.0f&&daq_dac_connector_to_pin(0.1f)*2.0f==0.1f&&daq_dac_pin_to_connector(0.5f)==1.0f);
+  puts("ok");return 0;}''', [ROOT / 'Core/Inc'], SOURCES, defines=['DAQ_DAC_OUTPUT_GAIN=2'])
+        # The build option defaults to 1 (the unreworked hardware), warns
+        # otherwise, and gain 2 for a reworked board is documented.
         cmake = (ROOT / 'CMakeLists.txt').read_text()
-        self.assertIn('set(DAQ_DAC_OUTPUT_GAIN 2 CACHE STRING', cmake)
+        self.assertIn('set(DAQ_DAC_OUTPUT_GAIN 1 CACHE STRING', cmake)
         self.assertIn('target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE DAQ_DAC_OUTPUT_GAIN=${DAQ_DAC_OUTPUT_GAIN})', cmake)
-        self.assertIn('if(NOT DAQ_DAC_OUTPUT_GAIN EQUAL 2)', cmake)
-        self.assertIn('#define DAQ_DAC_OUTPUT_GAIN 2\n', (ROOT / 'Core/Inc/daq_dac_wave.h').read_text())
-        self.assertIn('never build gain 1 for a reworked board', (ROOT / 'README.md').read_text())
+        self.assertIn('if(NOT DAQ_DAC_OUTPUT_GAIN EQUAL 1)', cmake)
+        self.assertIn('#define DAQ_DAC_OUTPUT_GAIN 1\n', (ROOT / 'Core/Inc/daq_dac_wave.h').read_text())
+        self.assertIn('If a board is ever reworked to a x2 U19, build it with gain 2', (ROOT / 'README.md').read_text())
         # Gains outside 1..4 do not compile.
         for bad in ('0', '5'):
             with tempfile.TemporaryDirectory() as d:
@@ -82,12 +88,13 @@ int main(void){
     assert(r(w,1.0f,1.6f)==DAQ_DAC_RESULT_OUT_OF_RANGE&&r(w,NAN,1.0f)==DAQ_DAC_RESULT_BAD_REQUEST);}
   /* float sums that land a hair past a limit are within the 1e-6 V tolerance. */
   assert(r(DAQ_DAC_WAVE_SINE,0.1f,1.9f)==0&&r(DAQ_DAC_WAVE_SINE,0.45f,0.55f)==0);
-  /* Raw pin-volt commands: the pin window is the connector window / 2. */
-  daq_dac_command_t pin=cmd(0,1,DAQ_DAC_WAVE_DC,0,1.0f,0); assert(daq_dac_check_range(&pin)==0);
-  pin.offset_v=0.05f; assert(daq_dac_check_range(&pin)==0);
-  pin.offset_v=1.0001f; assert(daq_dac_check_range(&pin)==DAQ_DAC_RESULT_OUT_OF_RANGE);
-  pin.offset_v=0.0499f; assert(daq_dac_check_range(&pin)==DAQ_DAC_RESULT_OUT_OF_RANGE);
-  pin.offset_v=2.0f; assert(daq_dac_check_range(&pin)==DAQ_DAC_RESULT_OUT_OF_RANGE);
+  /* Raw pin-volt commands: at gain 1 the pin window is the connector window. */
+  daq_dac_command_t pin=cmd(0,1,DAQ_DAC_WAVE_DC,0,2.0f,0); assert(daq_dac_check_range(&pin)==0);
+  pin.offset_v=0.10f; assert(daq_dac_check_range(&pin)==0);
+  pin.offset_v=2.0001f; assert(daq_dac_check_range(&pin)==DAQ_DAC_RESULT_OUT_OF_RANGE);
+  pin.offset_v=0.0999f; assert(daq_dac_check_range(&pin)==DAQ_DAC_RESULT_OUT_OF_RANGE);
+  pin.offset_v=0.05f; assert(daq_dac_check_range(&pin)==DAQ_DAC_RESULT_OUT_OF_RANGE);
+  pin.offset_v=4.0f; assert(daq_dac_check_range(&pin)==DAQ_DAC_RESULT_OUT_OF_RANGE);
   /* The state machine refuses with result 7 and leaves a running output alone. */
   daq_dac_ctrl_t s; uint8_t a[2]; daq_dac_ctrl_init(&s);
   daq_dac_command_t k=cmd(0,1,DAQ_DAC_WAVE_SINE,0.25f,0.5f,10.0f);
@@ -98,10 +105,10 @@ int main(void){
   assert(s.ch[0].active&&s.ch[0].last_result==DAQ_DAC_RESULT_OUT_OF_RANGE&&s.ch[0].sequence==8);
   assert(!memcmp(&before,&s.ch[0].config,sizeof before));
   /* Refused even outside Startup/Idle checks: range comes first, nothing turns off. */
-  k=cmd(1,1,DAQ_DAC_WAVE_DC,0,1.25f,0); assert(daq_dac_ctrl_command(&s,&k,NULL,true,1,0,a)==DAQ_DAC_RESULT_OUT_OF_RANGE&&!s.ch[1].active);
+  k=cmd(1,1,DAQ_DAC_WAVE_DC,0,2.5f,0); assert(daq_dac_ctrl_command(&s,&k,NULL,true,1,0,a)==DAQ_DAC_RESULT_OUT_OF_RANGE&&!s.ch[1].active);
   /* Every accepted request plays only in-window codes. */
   uint16_t t[DAQ_DAC_ARB_LEN_MAX]; daq_dac_plan_t p; daq_dac_config_t c;
-  for(uint8_t w=0;w<DAQ_DAC_WAVE_ARBITRARY;w++){daq_dac_command_t q=cmd(0,1,w,0.475f,0.525f,50.0f);q.frequency_stop_hz=500;q.sweep_ms=1000;
+  for(uint8_t w=0;w<DAQ_DAC_WAVE_ARBITRARY;w++){daq_dac_command_t q=cmd(0,1,w,0.95f,1.05f,50.0f);q.frequency_stop_hz=500;q.sweep_ms=1000;
     assert(daq_dac_check_range(&q)==0);daq_dac_clamp(&q,&c);assert(!daq_dac_plan(&c,160000000U,&p,t,NULL));
     for(unsigned i=0;i<p.samples;i++)assert(t[i]>=DAQ_DAC_CODE_LO&&t[i]<=DAQ_DAC_CODE_HI);}
   puts("ok");return 0;}''', [ROOT / 'Core/Inc'], SOURCES)
@@ -114,11 +121,11 @@ int main(void){
   assert(!daq_dac_guard_window(3.3f,&lo,&hi)&&lo==DAQ_DAC_CODE_LO&&hi==DAQ_DAC_CODE_HI);
   const float bad[]={NAN,INFINITY,0.0f,1.0f,5.5f,-3.3f};
   for(unsigned i=0;i<6;i++){assert(!daq_dac_guard_window(bad[i],&lo,&hi)&&lo==DAQ_DAC_CODE_LO&&hi==DAQ_DAC_CODE_HI);}
-  /* A lifted +3V3A lowers the top code so the pin still stays <= 1.00 V
-   * (2.00 V at the connector). */
-  assert(!daq_dac_guard_window(3.45f,&lo,&hi)&&hi==1186&&hi*3.45/4095<=1.0&&(hi+1)*3.45/4095>1.0&&lo==DAQ_DAC_CODE_LO);
-  /* A sagging rail raises the bottom code so the pin stays >= 0.05 V. */
-  assert(!daq_dac_guard_window(3.0f,&lo,&hi)&&lo==69&&lo*3.0/4095>=0.05&&(lo-1)*3.0/4095<0.05&&hi==DAQ_DAC_CODE_HI);
+  /* A lifted +3V3A lowers the top code so the pin (= the connector at
+   * gain 1) still stays <= 2.00 V. */
+  assert(!daq_dac_guard_window(3.45f,&lo,&hi)&&hi==2373&&hi*3.45/4095<=2.0&&(hi+1)*3.45/4095>2.0&&lo==DAQ_DAC_CODE_LO);
+  /* A sagging rail raises the bottom code so the pin stays >= 0.10 V. */
+  assert(!daq_dac_guard_window(3.0f,&lo,&hi)&&lo==137&&lo*3.0/4095>=0.1&&(lo-1)*3.0/4095<0.1&&hi==DAQ_DAC_CODE_HI);
   uint16_t codes[6]={0,124,125,1500,2481,4095};
   assert(daq_dac_guard_codes(codes,6,130,2400)==5);
   assert(codes[0]==130&&codes[1]==130&&codes[2]==130&&codes[3]==1500&&codes[4]==2400&&codes[5]==2400);
@@ -145,7 +152,7 @@ int main(void){
   /* Network down: DC accepted, owned by the bench. Out of range refused. */
   s.network_up=0;
   assert(daq_dac_ctrl_bench(&s,&k,false,0,0,a)==0&&a[0]==DAQ_DAC_ACTION_START&&s.ch[0].owner==DAQ_DAC_OWNER_BENCH);
-  daq_dac_command_t big=dc(0,1,1.005f,1001); assert(daq_dac_ctrl_bench(&s,&big,false,0,10,a)==DAQ_DAC_RESULT_OUT_OF_RANGE&&a[0]==0&&s.ch[0].active&&s.ch[0].config.offset_v==0.5f);
+  daq_dac_command_t big=dc(0,1,2.005f,1001); assert(daq_dac_ctrl_bench(&s,&big,false,0,10,a)==DAQ_DAC_RESULT_OUT_OF_RANGE&&a[0]==0&&s.ch[0].active&&s.ch[0].config.offset_v==0.5f);
   /* Built-in waves: accepted with the same whole-waveform range check; an
    * arbitrary table (station upload only) is refused. */
   daq_dac_command_t wave=dc(1,1,0.5f,1002); wave.waveform=DAQ_DAC_WAVE_SINE; wave.amplitude_v=0.46f; wave.frequency_hz=10.0f;
@@ -199,9 +206,9 @@ int main(void){
   /* No CAN traffic yet: network down after the first service pass. */
   tick(); daq_dac_bench_info(&info); assert(!info.network_up);
   has_state=false;
-  /* Bench levels are connector volts: 1.00 V at P10 is 0.50 V at the pin.
+  /* Bench levels are connector volts: at gain 1, 0.50 V at P10 is 0.50 V at the pin.
    * Channel 0 is board OUT1 = PA5 = DAC1 OUT2 (DHR12R2); 1 is OUT2 = PA4. */
-  daq_dac_submit_bench(0,1,1.0f,3000,1); tick(); daq_dac_bench_info(&info);
+  daq_dac_submit_bench(0,1,0.5f,3000,1); tick(); daq_dac_bench_info(&info);
   assert(on(0)&&info.ch[0].active&&info.ch[0].owner==DAQ_DAC_OWNER_BENCH&&info.ch[0].bench_sequence==1&&info.ch[0].bench_result==0);
   assert(mock_dac.DHR12R2==620&&info.ch[0].code==620&&info.ch[0].setpoint_v==0.5f&&(last_status[3]&4));
   /* Highest level: the top code, never above 2.00 V at the connector. */
@@ -209,13 +216,13 @@ int main(void){
   /* The board's own range check (the bench link pre-checks too). */
   daq_dac_submit_bench(0,1,2.2f,3000,3); tick(); daq_dac_bench_info(&info);
   assert(info.ch[0].bench_result==DAQ_DAC_RESULT_OUT_OF_RANGE&&mock_dac.DHR12R2==DAQ_DAC_CODE_HI&&on(0));
-  /* VDDA lifts to 3.45 V: the running output is pulled back under 1.00 V
-   * at the pin (2.00 V at the connector). */
-  mock_vref=3.45f; tick(); assert(mock_dac.DHR12R2==1186&&g_daq_dac_guard_clamps==1);
+  /* VDDA lifts to 3.45 V: the running output is pulled back under 2.00 V
+   * at the pin (and the connector, gain 1). */
+  mock_vref=3.45f; tick(); assert(mock_dac.DHR12R2==2373&&g_daq_dac_guard_clamps==1);
   tick(); assert(g_daq_dac_guard_clamps==1); /* Applied once per window change. */
   for(int i=0;i<4;i++){tick();} assert(last_status[3]&8);
   /* A new start is guarded with the measured reference too. */
-  daq_dac_submit_bench(1,1,2.0f,3000,4); tick(); assert(mock_dac.DHR12R1==1186&&g_daq_dac_guard_clamps==2);
+  daq_dac_submit_bench(1,1,2.0f,3000,4); tick(); assert(mock_dac.DHR12R1==2373&&g_daq_dac_guard_clamps==2);
   mock_vref=3.3f;
   /* CAN traffic: every bench output stops within one service tick. */
   g_fdcan_rx_count++; tick(); daq_dac_bench_info(&info);
@@ -226,12 +233,12 @@ int main(void){
   for(int i=0;i<61;i++)tick();
   daq_dac_submit_bench(0,1,1.0f,3000,6); tick(); daq_dac_bench_info(&info); assert(!info.network_up&&on(0));
   has_state=true; state=1;
-  /* Station commands carry pin volts: 0.75 V pin = 1.50 V at the connector. */
+  /* Station commands carry pin volts: 0.75 V pin = 0.75 V at the connector (gain 1). */
   send(0,1,DAQ_DAC_WAVE_DC,0,0.75f,0,90); tick(); daq_dac_bench_info(&info);
   assert(on(0)&&info.ch[0].owner==DAQ_DAC_OWNER_NETWORK&&info.network_up&&mock_dac.DHR12R2==daq_dac_wave_volts_to_code((double)0.75f));
-  /* Station out-of-range request (1.25 V pin = 2.50 V connector): refused,
+  /* Station out-of-range request (2.50 V pin = 2.50 V connector): refused,
    * output unchanged, result 7 in status. */
-  send(0,1,DAQ_DAC_WAVE_DC,0,1.25f,0,91); tick(); assert(on(0)&&mock_dac.DHR12R2==daq_dac_wave_volts_to_code((double)0.75f));
+  send(0,1,DAQ_DAC_WAVE_DC,0,2.5f,0,91); tick(); assert(on(0)&&mock_dac.DHR12R2==daq_dac_wave_volts_to_code((double)0.75f));
   for(int i=0;i<4;i++){tick();} assert(last_status[8+2]==DAQ_DAC_RESULT_OUT_OF_RANGE);
   /* Abort clears a queued bench request. */
   daq_dac_submit_bench(1,1,1.0f,3000,7); daq_dac_emergency_off(DAQ_DAC_OFF_ABORT); tick(); all_off();

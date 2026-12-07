@@ -551,9 +551,9 @@ def parse_info(payload: bytes) -> Info:
 def default_info(dac_control: bool = True) -> Info:
     """The firmware's constants (used by the simulator only; a connected host
     always takes the limits from the board's INFO)."""
-    return Info(VERSION, 1, DAC_CHANNELS, MCP_CHANNELS, f32(0.10), f32(2.00), f32(3.3), 63, 1240,
+    return Info(VERSION, 1, DAC_CHANNELS, MCP_CHANNELS, f32(0.10), f32(2.00), f32(3.3), 125, 2481,
                 1000, 10000, 3000, STREAM_MAX_HZ, dac_control, ANALOG_VALUES, PAYLOAD_MAX,
-                2.0, f32(0.05), f32(1.00))
+                1.0, f32(0.10), f32(2.00))
 
 
 def current_info(dac_control: bool = True) -> Info:

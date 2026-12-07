@@ -221,7 +221,8 @@ void daq_dac_command_encode(const daq_dac_command_t *cmd, uint8_t out[DAQ_DAC_CO
  * DAQ_DAC_RESULT_OUT_OF_RANGE, or DAQ_DAC_RESULT_BAD_REQUEST for a
  * non-finite value. The command itself carries pin volts. */
 daq_dac_result_t daq_dac_check_range(const daq_dac_command_t *cmd);
-/* Connector <-> pin volts through DAQ_DAC_OUTPUT_GAIN (exact at gain 2). */
+/* Connector <-> pin volts through DAQ_DAC_OUTPUT_GAIN (identity at the
+ * default gain 1; exact at 2). */
 float daq_dac_connector_to_pin(float connector_v);
 float daq_dac_pin_to_connector(float pin_v);
 

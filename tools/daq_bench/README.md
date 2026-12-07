@@ -263,14 +263,14 @@ strip charts of any selection of channels over 10–600 s, and Record CSV.
   amplitude); timing values outside INFO's ranges are clamped by the board
   and shown in `status`. Levels are **in P10 connector volts**, 0.10–2.00 V at the connector
   (the limits and the board's output gain are read from INFO; at the default
-  gain 2 the DAC pin sees 0.05–1.00 V). Out-of-range levels are refused by
+  gain 1, for the unreworked hardware, the DAC pin sees the same 0.10–2.00 V). Out-of-range levels are refused by
   this tool before sending and by the board with result 7; the output is
   unchanged. The setpoint and the applied level are connector volts; the
   data-register and ADC4 readback values are pin volts (connector = gain x
   pin). Both outputs have a readback: the STM32's internal DAC1 → ADC4 path
   (OUT1 reads DAC1_OUT2/PA5, OUT2 reads DAC1_OUT1/PA4), so it measures the
   DAC pin, not P10 (no ADC on the U19 outputs);
-  NaN while the output is off. Levels below 0.40 V at the connector (0.20 V at the pin) are outside
+  NaN while the output is off. Levels below 0.20 V at the pin (0.20 V at the connector at gain 1) are outside
   the DAC's specified-accuracy range and may read a few millivolts off.
 - Each output has a lease (1–10 s, default 3 s). The tool repeats the
   identical SET_DAC with a fresh request id about every lease/3; if the tool

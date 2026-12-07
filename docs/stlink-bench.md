@@ -79,7 +79,7 @@ The network (GroundStation over SEDSnet) always has priority:
   staircase, sawtooth, chirp, noise; an arbitrary table needs the station's
   verified upload and stays the station's). Levels are **P10 connector
   volts**; the board divides by its output gain (`DAQ_DAC_OUTPUT_GAIN`,
-  default 2) for the pin. Every request is range-checked over the whole
+  default 1: the unreworked hardware, so pin = connector) for the pin. Every request is range-checked over the whole
   waveform (DC: the level; others: offset − amplitude and offset +
   amplitude): outside 0.10–2.00 V at the connector it is refused with
   result 7 (`OUT_OF_RANGE`) and the output is unchanged. Timing values
@@ -178,8 +178,8 @@ is busy a sample is skipped, never queued.
 | 4 | f32 | DAC minimum, P10 connector volts (0.10) |
 | 8 | f32 | DAC maximum, P10 connector volts (2.00) |
 | 12 | f32 | DAC nominal reference (3.3) |
-| 16 | u16 | lowest DAC code (63 at gain 2) |
-| 18 | u16 | highest DAC code (1240 at gain 2) |
+| 16 | u16 | lowest DAC code (125 at gain 1; 63 at gain 2) |
+| 18 | u16 | highest DAC code (2481 at gain 1; 1240 at gain 2) |
 | 20 | u16 | lease minimum ms (1000) |
 | 22 | u16 | lease maximum ms (10000) |
 | 24 | u16 | lease default ms (3000) |
@@ -187,9 +187,9 @@ is busy a sample is skipped, never queued.
 | 28 | u8 | flags: bit 0 = this build can drive the DAC from the bench |
 | 29 | u8 | analog values in SAMPLE (17) |
 | 30 | u16 | maximum payload (320) |
-| 32 | f32 | output gain: connector volts per DAC-pin volt (2, the build's `DAQ_DAC_OUTPUT_GAIN`) |
-| 36 | f32 | DAC minimum, pin volts (connector minimum / gain: 0.05) |
-| 40 | f32 | DAC maximum, pin volts (connector maximum / gain: 1.00) |
+| 32 | f32 | output gain: connector volts per DAC-pin volt (the build's `DAQ_DAC_OUTPUT_GAIN`: 1 for the unreworked hardware) |
+| 36 | f32 | DAC minimum, pin volts (connector minimum / gain: 0.10 at gain 1) |
+| 40 | f32 | DAC maximum, pin volts (connector maximum / gain: 2.00 at gain 1) |
 
 Minor 1, what SET_WAVE accepts (the waveform engine's own constants; build
 wave controls from these, not from host constants):
@@ -217,8 +217,9 @@ Waveform numbers (as the station's `DAQ_DAC_COMMAND`): 0 DC, 1 square, 2 sine,
 only).
 
 Hosts take the DAC limits from INFO; they are the board's own constants.
-Check the gain against the hardware: a board built with gain 1 but fitted
-with the x2 U19 rework puts twice the requested level on P10.
+Check the gain against the hardware: the DAQ boards are unreworked and built
+with gain 1. A board ever fitted with the x2 U19 rework must be built with
+gain 2; built with gain 1 it would put twice the requested level on P10.
 
 ### STATUS (240 bytes; 224 from a 2.1 board, 80 from a 2.0 board)
 
@@ -355,8 +356,9 @@ selection for each conversion (see
 [dac-validation.md](dac-validation.md#internal-readback)). They measure the DAC pin, not P10:
 the board has no ADC on the U19 buffer outputs or the P10 nets (only a
 loopback cable from P10 to an analog input measures the connector).
-Connector volts are pin volts x INFO's gain, valid only once U19 is
-reworked. The same two readbacks are in the station's `DAQ_DAC_STATUS`
+Connector volts are pin volts x INFO's gain (1 on the unreworked
+hardware); per the schematic review the unreworked U19 may latch to a rail,
+so verify P10 with a meter before trusting connector volts. The same two readbacks are in the station's `DAQ_DAC_STATUS`
 (`readback_v` of each channel block).
 
 Channel meanings follow [loadcell-inputs.md](loadcell-inputs.md) and

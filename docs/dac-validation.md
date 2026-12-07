@@ -40,25 +40,29 @@ pin 2.
   refused outside it (result 7), never clamped; a write-level guard using the
   measured VDDA backs this up.
 - **Output gain** `DAQ_DAC_OUTPUT_GAIN` (connector V = gain x pin V), a CMake
-  option, **default 2** for the x2 rework. The pin window and codes derive
-  from it: 0.05-1.00 V at the pin, codes 63-1240 at gain 2. **Building
-  gain 1 on a reworked board would let P10 reach 4.00 V**; see the README's
-  "DAC output limit". Before the rework U19 latches to a rail regardless.
+  option, **default 1**: the DAQ hardware is unreworked (the x2 U19 rework
+  below has not been done), so connector V = pin V and the 0.10-2.00 V
+  limit applies at the pin and the connector alike (codes 125-2481). If a
+  board is ever reworked to x2, build it with gain 2 (pin 0.05-1.00 V,
+  codes 63-1240): **building gain 1 for a reworked board would let P10
+  reach 4.00 V**; see the README's "DAC output limit".
 - The output buffer is on, and the datasheet specifies its accuracy from
-  0.2 V at the pin, so at gain 2 settings of 0.10-0.40 V at the connector
-  (0.05-0.20 V at the pin) may read a few millivolts off.
+  0.2 V at the pin, so at gain 1 settings of 0.10-0.20 V may read a few
+  millivolts off.
 - Each pin has a 1 kOhm series resistor into the op-amp, a 1 MOhm pulldown,
   and a 10k/10k divider from the op-amp output.
-- **As drawn, the buffer does not work.** The DAC drives the inverting input
+- **As drawn, the buffer may not work** (per the schematic review; verify
+  with a meter on P10). The DAC drives the inverting input
   (U19B pin 2, U19C pin 6), and the divider tap feeds the non-inverting input
   (pins 3 and 5). That is positive feedback, so the output latches to a rail.
   The divider then holds the + input at 0 or about 6 V, which the DAC can never
   cross. **Minimal rework:** swap each half's input nets, so the DAC/R93 node
   goes to pin 3 (pin 5) and DAC1_FB (DAC2_FB) goes to pin 2 (pin 6). For
   example, lift the two pins and cross-wire them, or use a board spin. Each half
-  then becomes a non-inverting x2 buffer: P10 = 2 x DAC, 0.4 to 6.2 V.
-- Before the rework, use the internal readback only. Do not loop P10 to an
-  input.
+  then becomes a non-inverting x2 buffer: P10 = 2 x DAC, 0.4 to 6.2 V (a
+  reworked board must then be built with `DAQ_DAC_OUTPUT_GAIN=2`).
+- Until P10 has been measured with a meter and seen to follow the DAC pin,
+  use the internal readback only. Do not loop an unverified P10 to an input.
 
 The CubeMX `.ioc` still declares DAC1 as internal-only and leaves PA4/PA5
 unassigned, so they keep their reset analog mode. `daq_dac.c` reconfigures each
@@ -66,14 +70,14 @@ channel at run time: external pin plus on-chip connection, buffer on, and a
 timer trigger. Regenerating CubeMX code therefore does not change this
 behaviour.
 
-## Reachable ADC inputs (V_in = 2 x V_dac x external attenuation)
+## Reachable ADC inputs (V_in = gain x V_dac x external attenuation)
 
 | Input | Path | Reported value | Usable V_in |
 |---|---|---|---|
-| ADC4 internal `DAC1CH1/2_ADC4` (see [Internal readback](#internal-readback)) | none (no cable) | `readback_v` in `DAQ_DAC_STATUS` (pin volts) | 0.05-1.00 V at the pin (gain 2) |
+| ADC4 internal `DAC1CH1/2_ADC4` (see [Internal readback](#internal-readback)) | none (no cable) | `readback_v` in `DAQ_DAC_STATUS` (pin volts) | 0.10-2.00 V at the pin (gain 1) |
 | SAR_IN1-8 (P9, P3, P2, P1 pins 3/4) | unity buffer to STM32 ADC4/ADC1 | V_in | 0-3.3 V |
 | MCP CH2-CH5 (P6, P5 pins 3/4) | 47R + 47R, 10 nF, diode clamps | V_in | 0-2.4 V |
-| HVAIN1/2 (P4 pins 3/4) | 10k:1k divider, unity buffer, MCP CH6/7; firmware x11 | V_in | 0-26.4 V (DAC reaches 6.2 V) |
+| HVAIN1/2 (P4 pins 3/4) | 10k:1k divider, unity buffer, MCP CH6/7; firmware x11 | V_in | 0-26.4 V (P10 is limited to 2.00 V) |
 | P6 differential (pin 3 - pin 4) | PGA x16, KG50 input = P6 | V_in | 0-0.15 V |
 | P7 load cell (AMP1, CH0) | 0.218 V + 100.9 x (S- minus S+) | ADC-pin volts | -2.2 to +21.6 mV: needs about 1:100 |
 | P8 load cell (AMP2, CH1) | 0.600 V + 100.9 x (S- minus S+) | ADC-pin volts | -5.9 to +17.8 mV: needs about 1:100 |
@@ -82,7 +86,7 @@ To loop into a load cell, drive S- (pin 4) through an external divider and
 ground S+ (pin 3); driving S+ instead gives a gain of -100.9. The
 instrumentation amplifier's common-mode range near 0 V must still be checked
 against the TLV2888 datasheet. Without an attenuator, one DAC step is about
-163 mV at the load-cell ADC.
+81 mV at the load-cell ADC at gain 1 (163 mV at gain 2).
 
 GroundStation receives about 40 packets/s for load cells and about 4/s for the
 auxiliary streams, so periodic waves must be slow; GroundStation warns about
@@ -128,8 +132,9 @@ this. The SD card keeps the full-rate raw ADC data for offline comparison.
     high-impedance and the 1 MOhm pulldown takes it to 0 V. Off is the boot,
     reset and idle state rather than a 0.10 V level: 0 V (ground through
     1 MOhm) cannot overdrive any input, and an undriven connector is safer
-    than a live one. (The unreworked U19 buffer latches to a rail regardless
-    of the DAC; do not loop P10 before the rework.)
+    than a live one. (Per the schematic review the unreworked U19 buffer
+    may latch to a rail regardless of the DAC; verify with a meter on P10
+    before looping it into an input.)
   - The ST-Link bench link may also drive DC levels and the built-in
     waveforms (never an uploaded table), only while the network is down;
     see [stlink-bench.md](stlink-bench.md).
@@ -185,15 +190,15 @@ The network must be down, so the ST-Link bench link owns the DAC; see
 
 1. In the bench UI (`daq_bench.py ui`, protocol 2.3 or later in INFO), set
    OUT1 to DC 1.00 V and OUT2 to DC 2.00 V (P10 volts).
-2. The OUT1 readback reads about 0.50 V and the OUT2 readback about 1.00 V
-   (pin volts, gain 2; the P10-volt charts show 1.00 and 2.00 V). **They must
+2. The OUT1 readback reads about 1.00 V and the OUT2 readback about 2.00 V
+   (pin volts; at gain 1 the same as the P10-volt charts). **They must
    differ.** Swap the levels (OUT1 2.00 V, OUT2 1.00 V): the readbacks must
    swap too. Then run a triangle on OUT2 with OUT1 at DC 0.50 V: only the
    OUT2 readback follows the triangle, and OUT1's stays flat at its level.
    (On 54cca9c, a triangle on OUT2 gave a flat 1.27 V on the OUT2 readback.)
-3. With a meter or scope on P10 (after the U19 rework), pin 5 follows OUT1
-   and pin 2 follows OUT2. Before the rework, check PA5 (OUT1) and PA4 (OUT2)
-   at the MCU side of the 1 kOhm series resistors.
+3. With a meter or scope on P10, pin 5 should follow OUT1 and pin 2 OUT2
+   (if U19 latches to a rail instead, see the buffer note above). Also check
+   PA5 (OUT1) and PA4 (OUT2) at the MCU side of the 1 kOhm series resistors.
 4. Turn OUT2 off and leave OUT1 on. The OUT2 readback goes blank, and OUT1's
    stays at its level.
 5. With the network up, drive OUT1 from GroundStation's DAQ DAC panel
@@ -207,8 +212,7 @@ trigger. They also run the production glue against register mocks. They cannot
 verify:
 - GPDMA linked-list circular operation on silicon;
 - the DAC high-impedance level when disabled;
-- the buffer rework;
+- the U19 buffer behaviour at P10 (unreworked; see above);
 - real loopback accuracy.
 
-Bench-check with a scope on P10 after the rework, before trusting a validation
-report.
+Bench-check with a meter or scope on P10 before trusting a validation report.

@@ -244,16 +244,16 @@ message(STATUS "ST-Link bench link: ${DAQ_BENCH_LINK_BUILT}")
 # DAC output gain: P10 connector volts = gain x DAC-pin volts. The output
 # limit (0.10-2.00 V) is AT THE CONNECTOR; the pin window and the DAC code
 # window derive from this gain (Core/Inc/daq_dac_wave.h).
-# !!! The SAFE default is 2 (the planned x2 U19 rework). Building gain 1 for
-# !!! a board whose U19 is reworked to x2 lets the connector reach 4.00 V and
-# !!! can damage whatever analog input the output is looped into. Never make
-# !!! 1 the default; set it only for a board whose P10 follows the pin 1:1.
-set(DAQ_DAC_OUTPUT_GAIN 2 CACHE STRING "DAC output gain, connector volts per pin volt (SAFE default 2; see README 'DAC output limit')")
+# The DAQ hardware is unreworked: U19 is not a x2 buffer, so the default is 1
+# (connector = pin). Build gain 2 ONLY for a board that has had the x2 U19
+# rework: gain 1 on such a board lets P10 reach 4.00 V and can damage
+# whatever analog input the output is looped into.
+set(DAQ_DAC_OUTPUT_GAIN 1 CACHE STRING "DAC output gain, connector volts per pin volt (1 = unreworked hardware; 2 only for a x2 U19 rework; see README 'DAC output limit')")
 if(NOT DAQ_DAC_OUTPUT_GAIN MATCHES "^[1-4]$")
     message(FATAL_ERROR "DAQ_DAC_OUTPUT_GAIN must be an integer 1..4, got '${DAQ_DAC_OUTPUT_GAIN}'")
 endif()
-if(NOT DAQ_DAC_OUTPUT_GAIN EQUAL 2)
-    message(WARNING "DAQ_DAC_OUTPUT_GAIN=${DAQ_DAC_OUTPUT_GAIN}, not the safe default 2: the DAC pin window is 0.10-2.00 V / ${DAQ_DAC_OUTPUT_GAIN}. On a board with the x2 U19 rework the P10 connector can exceed 2.00 V.")
+if(NOT DAQ_DAC_OUTPUT_GAIN EQUAL 1)
+    message(WARNING "DAQ_DAC_OUTPUT_GAIN=${DAQ_DAC_OUTPUT_GAIN}, not 1: this is only for a board that has had the x2 U19 rework. The DAC pin window becomes 0.10-2.00 V / ${DAQ_DAC_OUTPUT_GAIN}, so an unreworked board's P10 would sit at 1/${DAQ_DAC_OUTPUT_GAIN} of every requested level. GroundStation must use the same gain.")
 endif()
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE DAQ_DAC_OUTPUT_GAIN=${DAQ_DAC_OUTPUT_GAIN})
 message(STATUS "DAC output gain (connector/pin): ${DAQ_DAC_OUTPUT_GAIN}")

@@ -46,22 +46,23 @@ typedef enum {
 /* ===================================================================== *
  *  OUTPUT GAIN: P10 connector volts = DAQ_DAC_OUTPUT_GAIN x DAC-pin volts.
  *
- *  SAFE DEFAULT 2: the planned U19 rework makes the buffer x2. Before the
- *  rework U19 latches to a rail regardless of the code, so 2 is also the
- *  conservative value then: it holds the PIN to half the connector window.
+ *  DEFAULT 1: the DAQ hardware is unreworked (no x2 U19 rework), so the
+ *  P10 connector is taken to follow the DAC pin 1:1 and the connector
+ *  window below applies at the pin as well. Per the schematic review the
+ *  unreworked U19 is wired with positive feedback and may latch to a rail;
+ *  verify P10 with a meter before looping it into an analog input.
  *
- *  DANGER: building with -DDAQ_DAC_OUTPUT_GAIN=1 (CMake option of the same
- *  name) for a board whose U19 IS reworked to x2 lets the CONNECTOR reach
- *  2 x DAQ_DAC_CONNECTOR_MAX_V (4.00 V) and can damage the analog input
- *  the output is looped into. Set 1 only for a board whose P10 really
- *  follows the pin 1:1, and never make 1 the default.
+ *  If a board is ever reworked to a x2 U19, build it with
+ *  -DDAQ_DAC_OUTPUT_GAIN=2 (CMake option of the same name). Building gain 1
+ *  for a reworked board would let P10 reach 2 x DAQ_DAC_CONNECTOR_MAX_V
+ *  (4.00 V) and can damage the analog input the output is looped into.
  *  README "DAC output limit" and docs/dac-validation.md.
  * ===================================================================== */
 #ifndef DAQ_DAC_OUTPUT_GAIN
-#define DAQ_DAC_OUTPUT_GAIN 2
+#define DAQ_DAC_OUTPUT_GAIN 1
 #endif
 #if DAQ_DAC_OUTPUT_GAIN < 1 || DAQ_DAC_OUTPUT_GAIN > 4
-#error "DAQ_DAC_OUTPUT_GAIN must be an integer 1..4 (connector volts per pin volt); 2 is the safe default"
+#error "DAQ_DAC_OUTPUT_GAIN must be an integer 1..4 (connector volts per pin volt); 1 = unreworked hardware, 2 only for a x2 U19 rework"
 #endif
 
 /* Output limit AT THE P10 CONNECTOR, chosen to protect the analog inputs a
@@ -73,11 +74,11 @@ typedef enum {
 #define DAQ_DAC_CONNECTOR_MAX_MV 2000
 #define DAQ_DAC_CONNECTOR_MIN_V (DAQ_DAC_CONNECTOR_MIN_MV / 1000.0)
 #define DAQ_DAC_CONNECTOR_MAX_V (DAQ_DAC_CONNECTOR_MAX_MV / 1000.0)
-/* The same window at the DAC pin, derived: 0.05-1.00 V at gain 2. Tables,
- * the network command and the write guard work in pin volts. Note: with
- * the buffer on, the datasheet's specified-accuracy range starts at 0.2 V
- * at the pin, so pin levels of 0.05-0.20 V (0.10-0.40 V at the connector
- * at gain 2) may read a few millivolts off. */
+/* The same window at the DAC pin, derived: 0.10-2.00 V at the default
+ * gain 1 (0.05-1.00 V at gain 2). Tables, the network command and the write
+ * guard work in pin volts. Note: with the buffer on, the datasheet's
+ * specified-accuracy range starts at 0.2 V at the pin, so pin levels of
+ * 0.10-0.20 V at gain 1 may read a few millivolts off. */
 #define DAQ_DAC_MIN_V (DAQ_DAC_CONNECTOR_MIN_V / DAQ_DAC_OUTPUT_GAIN)
 #define DAQ_DAC_MAX_V (DAQ_DAC_CONNECTOR_MAX_V / DAQ_DAC_OUTPUT_GAIN)
 /* Request tolerance, connector volts: float32 sums such as 1.9f + 0.1f may
@@ -86,9 +87,9 @@ typedef enum {
 #define DAQ_DAC_LIMIT_TOLERANCE_V 1e-6
 /* The only codes the DAC ever plays: the smallest code at or above
  * DAQ_DAC_MIN_V and the largest at or below DAQ_DAC_MAX_V for the nominal
- * 3.3 V reference. Gain 2: ceil(0.05 * 4095 / 3.3) = 63 (0.0508 V pin,
- * 0.1015 V connector) and floor(1.00 * 4095 / 3.3) = 1240 (0.9993 V pin,
- * 1.9985 V connector). Gain 1 would give 125 and 2481. */
+ * 3.3 V reference. Gain 1 (default): ceil(0.10 * 4095 / 3.3) = 125
+ * (0.1007 V) and floor(2.00 * 4095 / 3.3) = 2481 (1.9993 V), pin and
+ * connector alike. Gain 2 (x2 U19 rework only) gives 63 and 1240. */
 #define DAQ_DAC_VREF_MV 3300
 #define DAQ_DAC_CODE_LO \
   ((unsigned)((DAQ_DAC_CONNECTOR_MIN_MV * 4095 + DAQ_DAC_VREF_MV * DAQ_DAC_OUTPUT_GAIN - 1) / \

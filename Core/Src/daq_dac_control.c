@@ -82,7 +82,7 @@ daq_dac_result_t daq_dac_check_range(const daq_dac_command_t *cmd)
 {
   if (!cmd || !isfinite(cmd->offset_v) || !isfinite(cmd->amplitude_v)) return DAQ_DAC_RESULT_BAD_REQUEST;
   /* Checked in connector volts: the command carries pin volts, so scale by
-   * the output gain (an exact power of two at the default gain 2). */
+   * the output gain (exact: the default gain 1, or 2 for a x2 U19 rework). */
   const double gain = (double)DAQ_DAC_OUTPUT_GAIN;
   const double lo = DAQ_DAC_CONNECTOR_MIN_V - DAQ_DAC_LIMIT_TOLERANCE_V;
   const double hi = DAQ_DAC_CONNECTOR_MAX_V + DAQ_DAC_LIMIT_TOLERANCE_V;
