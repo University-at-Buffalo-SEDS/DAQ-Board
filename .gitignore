@@ -97,3 +97,24 @@ third_party/embedded-crc32fast/Cargo.lock
 
 # Persistent dependency source cache (SEDSnet, LaunchCore); see cmake/sedsnet_source.cmake
 /.deps/
+
+# Operating system metadata
+._*
+.AppleDouble
+.LSOverride
+.Spotlight-V100
+.Trashes
+.fseventsd
+ehthumbs.db
+[Dd]esktop.ini
+$RECYCLE.BIN/
+.directory
+.Trash-*
+.nfs*
+
+# Editor files and backups
+*.iml
+
+# Build output and caches
+.ruff_cache/
+.mypy_cache/
