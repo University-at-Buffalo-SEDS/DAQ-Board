@@ -7,6 +7,7 @@ from __future__ import annotations
 import csv
 import io
 import itertools
+import json
 import math
 import threading
 import time
@@ -20,10 +21,10 @@ from bench_client import BenchClient, BenchError
 MCP_LABELS = {
     0: "P7 load cell (KG1000)",
     1: "AMP2/P8 (KG50 when selected)",
-    2: "P6/P5 input",
-    3: "P6/P5 input",
-    4: "P6/P5 input",
-    5: "P6/P5 input",
+    2: "P6/3 input",
+    3: "P6/4 input",
+    4: "P5/3 input",
+    5: "P5/4 input",
     6: "HVAIN1 (x11)",
     7: "HVAIN2 (x11)",
     9: "P6 differential KG50 (PGA x16)",
@@ -93,8 +94,18 @@ def flatten(s: P.Sample, gain: float | None = None, setpoints: list | None = Non
     """One sample as a flat row. `gain` (INFO dac_gain, connector volts per
     pin volt) gives the connector-volt DAC series; `setpoints` are the latest
     STATUS set points of active channels (connector volts, None when off)."""
-    row = {"uptime_ms": s.uptime_ms, "counter": s.counter, "vdda": s.vdda_v, "mcp_temp": s.mcp_temp_c}
+    row = {"uptime_ms": s.uptime_ms, "counter": s.counter, "vdda": s.vdda_v,
+           "mcp_temp": s.mcp_temp_c, "kg50_input": s.kg50_input}
     for m in s.mcp:
+        if m.channel not in MCP_LABELS:
+            # An older recorder can preserve a new channel's wire identity without
+            # assigning it a connector, physical unit or calibration profile.
+            row.setdefault("unmapped_mcp", []).append({
+                "channel": m.channel, "unit": m.unit, "flags": m.flags, "reason": m.reason,
+                "age_ms": m.age_ms, "code": m.code if m.valid else None,
+                "pin_v": m.pin_v if m.valid else None, "value": m.value if m.valid else None,
+                "calibrated": m.calibrated if m.valid else None,
+            })
         row[f"mcp{m.channel}_cal"] = m.calibrated if m.valid else None
         row[f"mcp{m.channel}_pin"] = m.pin_v if m.valid else None
         row[f"mcp{m.channel}_v"] = m.value if m.valid else None
@@ -124,11 +135,14 @@ def clean(obj):
 
 # ADC codes go to the CSV only (not charted).
 CSV_COLUMNS = ["host_time", "uptime_ms", "counter"] + SERIES_KEYS + [f"mcp{ch}_code" for ch in MCP_LABELS]
+CSV_COLUMNS += ["kg50_input", "unmapped_mcp"]
 
 
 def csv_row(row: dict) -> dict:
     host = row.get("host_time")
     out = {k: ("" if v is None else v) for k, v in row.items()}
+    if row.get("unmapped_mcp"):
+        out["unmapped_mcp"] = json.dumps(row["unmapped_mcp"], allow_nan=False, separators=(",", ":"))
     out["host_time"] = f"{time.time() if host is None else host:.3f}"
     return out
 

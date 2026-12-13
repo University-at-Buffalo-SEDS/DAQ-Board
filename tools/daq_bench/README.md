@@ -212,7 +212,14 @@ may drive the DAC, red with the reason when not) and one box per output.
 - **Record CSV** writes every sample from then on to
   `daq_bench_YYYYmmdd_HHMMSS.csv` in `--record-dir` (never overwritten),
   including each MCP channel's raw volts (`mcpN_v`) and ADC code
-  (`mcpN_code`).
+  (`mcpN_code`). The final `kg50_input` column records each SAMPLE's input
+  ID (0 for AMP2, 1 for P6). An empty cell means that sample did not report
+  an input. Other IDs are preserved as numbers. If a packet contains a
+  channel the recorder does not recognize, `unmapped_mcp` contains a JSON
+  list of its reported fields. For example, `"unit":73` preserves unit ID
+  73 without assigning it an engineering unit. Invalid entries retain their
+  channel, unit, flags, age and reason, with null measurement fields.
+  Window exports and CLI recordings use these same columns.
 - With `--simulate`, a "sim CAN" switch shows the network lock-out.
 
 Serial I/O runs in a worker thread, so the window never waits on the link.

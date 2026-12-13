@@ -377,6 +377,12 @@ value and records it (with the code) in its CSV. MCP volts use the configured re
 (nominal 2.4 V; the current board's reference is about 2.2 V until its
 repair), exactly like SEDSnet and SD.
 
+Bench CSV exports append `kg50_input` from each SAMPLE, including after an
+input change within one file. An absent or unreported input yields an empty
+cell. Entries with unrecognized channel IDs are preserved in the final
+`unmapped_mcp` column using the reported numeric channel and unit. See the
+[bench recorder format](../tools/daq_bench/README.md) for the field meanings.
+
 ### SET_DAC (12 bytes) and DAC_RESULT (20 bytes)
 
 SET_DAC:
