@@ -554,7 +554,8 @@ typedef unsigned UINT; typedef unsigned long ULONG; typedef unsigned long long U
 #define FX_MAX_LONG_NAME_LEN 256U
 typedef struct { CHAR fx_file_name_buffer[FX_MAX_LONG_NAME_LEN]; ULONG64 fx_file_current_file_size;
                  int entry; ULONG pos; } FX_FILE;
-typedef struct { struct { ULONG fx_path_current_entry; } fx_media_default_path; int dir; } FX_MEDIA;
+typedef struct { struct { ULONG fx_path_current_entry; struct { ULONG64 fx_dir_entry_file_size; } fx_path_directory; }
+                 fx_media_default_path; int dir; } FX_MEDIA;
 static FX_MEDIA g_sd_media;
 typedef struct { uint8_t open; char name[64]; } sd_log_t;
 static sd_log_t g_sd_regular_log, g_sd_launch_log;
@@ -575,7 +576,8 @@ static UINT fx_directory_default_set(FX_MEDIA *m, CHAR *path)
 {
     if (!path) { m->dir = -1; return FX_SUCCESS; }
     if (dir_fail) { m->dir = -2; return FX_IO_ERROR; }
-    for (int i = 0; i < 2; ++i) if (!strcmp(path, dirs[i])) { m->dir = i; return FX_SUCCESS; }
+    for (int i = 0; i < 2; ++i) if (!strcmp(path, dirs[i])) {
+        m->dir = i; m->fx_media_default_path.fx_path_directory.fx_dir_entry_file_size = 0; return FX_SUCCESS; }
     m->dir = -2; return FX_NOT_FOUND;
 }
 static UINT fx_directory_next_full_entry_find(FX_MEDIA *m, CHAR *name, UINT *attr, ULONG *size,
@@ -584,7 +586,10 @@ static UINT fx_directory_next_full_entry_find(FX_MEDIA *m, CHAR *name, UINT *att
     (void)y; (void)mo; (void)d; (void)h; (void)mi; (void)s;
     assert(m->dir >= 0);
     if (io_fail) return FX_IO_ERROR;
-    for (ULONG i = m->fx_media_default_path.fx_path_current_entry; i < NENT; ++i) {
+    /* As FileX: the folder is counted at entry 0 only (tests/test_sd_list_filex.py runs the real one). */
+    ULONG64 *count = &m->fx_media_default_path.fx_path_directory.fx_dir_entry_file_size;
+    if (m->fx_media_default_path.fx_path_current_entry == 0) *count = NENT;
+    for (ULONG i = m->fx_media_default_path.fx_path_current_entry; i < *count; ++i) {
         if (entries[i].dir != m->dir) continue;
         strcpy(name, entries[i].name); *attr = entries[i].attr; *size = entries[i].size;
         m->fx_media_default_path.fx_path_current_entry = i + 1;
