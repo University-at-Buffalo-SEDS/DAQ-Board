@@ -7,6 +7,11 @@ gain/filter settings; they report ADC-pin volts like CH2–5.
 
 ## Connector map
 
+The bench-confirmed connector order on the DAQ board, from left to right, is
+**P6** (50 kg load cell), **P5** (1000 kg load cell), then **P4** (high-voltage
+inputs, with the chamber pressure transducer on HVAIN1). The current firmware
+reads the 1000 kg channel from AMP1.
+
 | Signal | Connector pin | ADC / MCU pin | Telemetry and zero-based index |
 |---|---|---|---|
 | SAR_IN1 | P9/3 | ADC4 IN1 / PC0 | DAQ_SAR_VOLTAGES[0] |
