@@ -124,8 +124,17 @@ i = 1..4 (`c0` and tare unchanged); thermal raw/C terms * k (reference
 temperatures unchanged); IADC and filter settings unchanged. The converted
 record is stored again with a trailing volts mark (72 bytes, same key); a
 record without it (16, 44, 60 or 68 bytes) is treated as raw scale.
+
+The SD calibration line records `kg1000_calibration_source=amp1` for the
+coefficients accepted by this firmware. The field identifies the calibration
+format's physical input. Each ADC sample has its own channel identity. Older
+files omit the field. Interpret them as AMP1 only when
+the producing firmware or file format establishes that provenance. The
+existing untagged wire payload and flash layouts continue to describe AMP1.
+A different physical input needs an independently identified calibration.
+
 `g_daq_calibration_migrations` counts completed conversions. SD files declare
-the volts scale with `loadcell_input=adc_volts` at the end of each
+the volts scale with `loadcell_input=adc_volts` inside each
 `# calibration` line; files without it use the raw scale.
 SD diagnostic rows are `kg1000_window_v` for CH0 and
 `kg50_window_v` for CH1.

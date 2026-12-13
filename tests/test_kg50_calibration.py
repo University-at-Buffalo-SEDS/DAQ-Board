@@ -191,6 +191,25 @@ int main(void) {
   persisted_len=13*sizeof(float); errors=g_daq_calibration_errors; g_restore_attempted=false;
   daq_calibration_restore();
   assert(g_daq_calibration_errors==errors+1);
+  /* The amp calibration payload has no source discriminator. A longer
+   * packet from another format must never overwrite the accepted record. */
+  const daq_calibration_t previous=g_calibration;
+  const unsigned updates=g_daq_calibration_updates, writes=g_daq_calibration_persist_writes;
+  const float other_payload[5]={31,32,33,34,1};
+  packet=(SedsPacketView){137,other_payload,sizeof(other_payload)};
+  assert(apply_calibration(&packet,&router)==SEDS_OK);
+  assert(g_daq_calibration_updates==updates && g_daq_calibration_persist_writes==writes);
+  assert(!memcmp(&g_calibration,&previous,sizeof(previous)));
+  /* A same-length flash record with an unknown marker is not a recognized
+   * legacy or volts format; keep the current calibration and report it. */
+  daq_calibration_record_t unknown={previous,0x13572468u};
+  unknown.calibration.kg1000_slope=123;
+  memcpy(persisted,&unknown,sizeof(unknown)); persisted_len=sizeof(unknown);
+  const unsigned restores=g_daq_calibration_restores;
+  errors=g_daq_calibration_errors; g_restore_attempted=false;
+  daq_calibration_restore();
+  assert(g_daq_calibration_errors==errors+1 && g_daq_calibration_restores==restores);
+  assert(!memcmp(&g_calibration,&previous,sizeof(previous)));
 }
 '''
         with tempfile.TemporaryDirectory() as tmp:

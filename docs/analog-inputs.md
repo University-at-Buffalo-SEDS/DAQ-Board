@@ -1,7 +1,8 @@
 # Analog input map and testing
 
 Source: `Schematic PDF_[No Variations] (2).pdf`, revision A, sheets 1–3 and
-7–10. All exposed inputs below are independent, ground-referenced signals.
+7–10. The table identifies the individual connector pins and their telemetry.
+When the P6 bridge is selected, its load reading is one differential ADC conversion.
 The existing load-cell connectors P7/P8 remain MCP CH0/CH1, with unchanged
 gain/filter settings; they report ADC-pin volts like CH2–5.
 
