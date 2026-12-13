@@ -49,8 +49,12 @@ static bool g_input_network_value_seen;
 static bool g_kg50_input_restored;
 static uint8_t g_kg50_input_applied;
 static bool g_kg50_input_bench;
-static uint8_t g_kg1000_input_stored;
-static uint8_t g_kg1000_input_applied;
+/* daq_acq_schedule.h: P5 (AMP1 is defective). Repeated for host harnesses. */
+#ifndef DAQ_KG1000_INPUT_DEFAULT
+#define DAQ_KG1000_INPUT_DEFAULT 1U
+#endif
+static uint8_t g_kg1000_input_stored = DAQ_KG1000_INPUT_DEFAULT;
+static uint8_t g_kg1000_input_applied = DAQ_KG1000_INPUT_DEFAULT;
 static bool g_kg1000_input_restored;
 static bool g_kg1000_network_value_seen;
 /* Nonzero while the applied calibration is not durable. The 500 ms poll

@@ -57,8 +57,8 @@ def legacy_bytes(data):
     data = re.sub(rb',mcp_vref_v=[^,]*,', b',', data)
     data = data.replace(b',adc_over_range=value_flag_inf\r\n', b'\r\n')
     # Calibration source and KG1000 input selector fields (format v5).
-    data = data.replace(b',kg1000_calibration_source=amp1,kg1000_input=amp1,kg1000_p5_gain=4\r\n',
-                        b'\r\n')
+    data = re.sub(rb',kg1000_calibration_source=amp1,kg1000_input=(amp1|p5_differential),kg1000_p5_gain=4\r\n',
+                  b'\r\n', data)
     for new, old in LEGACY_NAMES:
         data = data.replace(new, old)
     # MCP3564R rows now carry microsecond uptime_ticks with

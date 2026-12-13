@@ -114,6 +114,9 @@ def floats(values):
     return ",".join("%.9ef" % v for v in values)
 
 
+# Flag bit 11: the applied 1000 kg input, P5 by default (AMP1 is defective).
+P5_DEFAULT = 1 << 11
+
 class ConfigIdentityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -147,9 +150,9 @@ class ConfigIdentityTests(unittest.TestCase):
 
     def test_wiped_storage_reports_the_default_identity_until_the_station_values_arrive(self):
         rows = self.run_case("wiped")
-        self.assertEqual(rows["boot"], (crc(DEFAULT), 0), 'the nominal 2.4 V reference until the station sends one')
-        self.assertEqual(rows["partial"], (crc(LOADCELL + DEFAULT[4:]), 0x01))
-        self.assertEqual(rows["station"], (crc(LOADCELL + KG50 + THERMAL + FILTER), 0x1F | (1 << 8)))
+        self.assertEqual(rows["boot"], (crc(DEFAULT), P5_DEFAULT), 'the nominal 2.4 V reference until the station sends one')
+        self.assertEqual(rows["partial"], (crc(LOADCELL + DEFAULT[4:]), 0x01 | P5_DEFAULT))
+        self.assertEqual(rows["station"], (crc(LOADCELL + KG50 + THERMAL + FILTER), 0x1F | (1 << 8) | P5_DEFAULT))
 
     def test_a_refused_value_leaves_the_identity_of_the_applied_one(self):
         rows = self.run_case("wiped")
@@ -157,9 +160,9 @@ class ConfigIdentityTests(unittest.TestCase):
 
     def test_flash_restore_is_flagged_and_hashes_the_restored_values(self):
         rows = self.run_case("restored")
-        self.assertEqual(rows["boot"], (crc(STORED, f32(2.3)), 0x20 | 0x80 | (1 << 8) | (1 << 10)))
+        self.assertEqual(rows["boot"], (crc(STORED, f32(2.3)), 0x20 | 0x80 | (1 << 8) | (1 << 10) | P5_DEFAULT))
         self.assertEqual(rows["station"][0], crc(LOADCELL + KG50 + THERMAL + FILTER, f32(2.3)))
-        self.assertEqual(rows["station"][1], 0x1F | 0x20 | 0x80 | (1 << 8) | (1 << 10))
+        self.assertEqual(rows["station"][1], 0x1F | 0x20 | 0x80 | (1 << 8) | (1 << 10) | P5_DEFAULT)
 
     def test_reference_change_converts_the_calibration_and_keeps_kg_per_code(self):
         rows = self.run_case("wiped")
@@ -175,7 +178,7 @@ class ConfigIdentityTests(unittest.TestCase):
         self.assertAlmostEqual(c1, before[3] / r, places=5)
         self.assertAlmostEqual(c2, before[4] / r ** 2, places=5)
         self.assertAlmostEqual(x0, before[5] * r, places=6)
-        self.assertEqual(rows["vref"][1], 0x1F | (1 << 8) | (1 << 9))
+        self.assertEqual(rows["vref"][1], 0x1F | (1 << 8) | (1 << 9) | P5_DEFAULT)
         self.assertNotEqual(rows["vref"][0], rows["refused"][0])
 
     def test_out_of_range_references_are_refused(self):

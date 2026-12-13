@@ -30,7 +30,7 @@ __attribute__((weak)) volatile float g_mcp3564r_vref_v = MCP3564R_NOMINAL_VREF_V
 static inline float mcp3564r_vref_v(void) { return g_mcp3564r_vref_v; }
 /* The KG1000 input of the frames being converted (DAQ_ACQ_KG1000_*), written
  * by the frame engine; SD metadata names it. Weak like the reference. */
-__attribute__((weak)) volatile uint8_t g_mcp3564r_kg1000_input_active = DAQ_ACQ_KG1000_AMP1;
+__attribute__((weak)) volatile uint8_t g_mcp3564r_kg1000_input_active = DAQ_KG1000_INPUT_DEFAULT;
 static inline unsigned mcp3564r_kg1000_input_active(void) { return g_mcp3564r_kg1000_input_active; }
 
 #if ((DAQ_ACQ_CONFIG2_GAIN1 >> 3U) & 7U) != 1U

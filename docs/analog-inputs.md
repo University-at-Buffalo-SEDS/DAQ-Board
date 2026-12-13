@@ -310,7 +310,9 @@ and ADC channel selection table 5-15.
 
 AMP1 is defective, so the 1000 kg cell can be read like the 50 kg cell on
 P6: straight from the bridge, as one of the MCP3564R's own differential
-channels. GroundStation's `kg1000_input` setting (label "1000 kg input",
+channels. P5 is the built-in default (`DAQ_KG1000_INPUT_DEFAULT` in
+`daq_acq_schedule.h`): a board with no stored selection and no station value
+reads P5. GroundStation's `kg1000_input` setting (label "1000 kg input",
 choices AMP1 and P5 differential) sends the managed `DAQ_KG1000_INPUT` UInt8
 packet: source 0 is AMP1/P7 (CH0, as before), source 1 is P5 pin 3 (+) minus
 pin 4 (-), MCP3564R channel CH4-CH5 (DIFF C, SCAN bit 10,

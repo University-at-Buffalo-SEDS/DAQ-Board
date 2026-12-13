@@ -78,6 +78,20 @@ class Kg1000ScheduleTests(unittest.TestCase):
 
 
 class Kg1000FrameEngineTests(unittest.TestCase):
+    def test_a_blank_board_reads_p5_until_told_otherwise(self):
+        # AMP1 is defective on this board: with nothing stored and nothing
+        # from the station, the 1000 kg cell is read on P5.
+        compile_and_run(self, '#include <assert.h>\n#include "daq_acq_schedule.h"\n'
+                        'int main(void) { assert(DAQ_KG1000_INPUT_DEFAULT == DAQ_ACQ_KG1000_P5); return 0; }\n')
+        samples, diag = sim.run(seconds=0.5, kg50=1, waveform='kg1000=default')
+        channels = collections.Counter(s[0] for s in samples)
+        self.assertEqual(channels[0], 0)
+        self.assertGreaterEqual(channels[10], 495)
+        self.assertGreaterEqual(channels[6], 495)
+        calibration = (ROOT / 'Core/Src/daq_calibration.c').read_text()
+        self.assertIn('static uint8_t g_kg1000_input_stored = DAQ_KG1000_INPUT_DEFAULT;', calibration)
+        self.assertIn('#define DAQ_KG1000_INPUT_DEFAULT 1U', calibration)
+
     def test_p5_is_converted_every_frame_at_gain_4_with_the_chamber(self):
         samples, diag = sim.run(seconds=2.0, launch=(1005, 1605), kg50=1, waveform='kg1000=1,trace')
         channels = collections.Counter(s[0] for s in samples)
@@ -312,18 +326,25 @@ class Kg1000CalibrationTests(unittest.TestCase):
 int main(void) {
   SedsRouter router = 0;
   assert(daq_calibration_init(&router) == SEDS_OK);
-  assert(requested_kg1000 == 99); /* blank board: nothing requested, AMP1 stays */
+  assert(requested_kg1000 == 99); /* blank board: nothing requested, the built-in P5 default stays */
   uint32_t flags = 0; (void)daq_calibration_identity(&flags);
-  assert(((flags >> 11) & 1U) == 0 && !(flags & 0x1000U) && !(flags & 0x2000U));
+  assert(((flags >> 11) & 1U) == 1 && !(flags & 0x1000U) && !(flags & 0x2000U));
   ticks = 500; assert(daq_calibration_poll(&router) == SEDS_OK);
   assert(requests[149 - 137] == 1); /* asked of the station like the KG50 input */
-  uint8_t input = 1;
+  /* The station selects AMP1: applied, persisted, flagged. */
+  uint8_t input = 0;
   SedsPacketView packet = {149, &input, 1};
-  assert(apply_kg1000_input(&packet, &router) == SEDS_OK && requested_kg1000 == 1);
-  assert(stored_kg1000 == 1 && kg1000_writes == 1 && invalidations == 1);
+  assert(apply_kg1000_input(&packet, &router) == SEDS_OK && requested_kg1000 == 0);
+  assert(stored_kg1000 == 0 && kg1000_writes == 1 && invalidations == 1);
   (void)daq_calibration_identity(&flags);
-  assert(((flags >> 11) & 1U) == 1 && (flags & 0x1000U));
+  assert(((flags >> 11) & 1U) == 0 && (flags & 0x1000U));
   assert(apply_kg1000_input(&packet, &router) == SEDS_OK && kg1000_writes == 1);
+  /* Then P5. */
+  input = 1;
+  assert(apply_kg1000_input(&packet, &router) == SEDS_OK && requested_kg1000 == 1);
+  assert(stored_kg1000 == 1 && kg1000_writes == 2);
+  (void)daq_calibration_identity(&flags);
+  assert(((flags >> 11) & 1U) == 1);
   /* Reboot without the station: P5 comes back from flash. */
   requested_kg1000 = 99; g_kg1000_input_stored = 0; g_kg1000_input_applied = 0; g_restore_attempted = false;
   daq_calibration_restore();

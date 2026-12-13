@@ -19,6 +19,7 @@
  *                the "thread" retries bring-up with daq_acq_init.h's backoff;
  *   trace        print "C <scan> <config1> <config2>" at each START.
  *   kg1000=1     select the P5 differential KG1000 input from the start
+ *   kg1000=default  request nothing (the built-in DAQ_KG1000_INPUT_DEFAULT)
  *   kg1000_at=MS select it at MS milliseconds (AMP1 before)
  *   volts        print "V <channel> <code> <nanovolts>" for every sample */
 #include "main.h"
@@ -216,6 +217,7 @@ int main(int argc, char **argv)
       else if (!strcmp(opt, "trace")) trace = 1;
       else if (!strcmp(opt, "en12v_low")) en12v_low = 1;
       else if (!strcmp(opt, "volts")) volts = 1;
+      else if (!strcmp(opt, "kg1000=default")) kg1000_input = -1; /* no request: built-in default */
       else if (!strncmp(opt, "kg1000=", 7)) kg1000_input = atoi(opt + 7);
       else if (!strncmp(opt, "kg1000_at=", 10)) kg1000_at_us = (uint64_t)atoll(opt + 10) * 1000U;
       else if (!strncmp(opt, "badstatus=", 10)) bad_status_at = (unsigned)atoi(opt + 10);
@@ -228,7 +230,7 @@ int main(int argc, char **argv)
   now_us = 5000;
   sync_timers();
   mcp3564r_request_kg50_input(kg50);
-  mcp3564r_request_kg1000_input((uint8_t)kg1000_input);
+  if (kg1000_input >= 0) mcp3564r_request_kg1000_input((uint8_t)kg1000_input);
   /* Bring-up as the acquisition thread does it (daq_acq_init.h): retried
    * with backoff while the device does not answer. */
   daq_acq_init_t init;

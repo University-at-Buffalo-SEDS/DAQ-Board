@@ -58,6 +58,11 @@
 #define DAQ_ACQ_P5_SCAN (1UL << DAQ_ACQ_ITEM_P5)
 #define DAQ_ACQ_KG1000_AMP1 0U
 #define DAQ_ACQ_KG1000_P5 1U
+/* Input used until the flash copy or GroundStation says otherwise: P5, because
+ * AMP1 is defective on this board. */
+#ifndef DAQ_KG1000_INPUT_DEFAULT
+#define DAQ_KG1000_INPUT_DEFAULT DAQ_ACQ_KG1000_P5
+#endif
 #define DAQ_ACQ_ITEM_NONE 0xFFU
 
 #define DAQ_ADC_MCLK_HZ 16000000U

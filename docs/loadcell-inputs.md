@@ -71,6 +71,8 @@ variable, exactly like the 50 kg input: 0 reads AMP1/P7 on CH0, 1 reads the
 bridge on P5 (pin 1 +VREF_BUF excitation, pins 2/5 ground, pin 3 S+, pin 4
 S-, pin 6 open) as the MCP3564R differential channel CH4-CH5 at x4. The DAQ
 keeps a flash copy and GroundStation's value overrides it when it arrives.
+With neither (a blank or factory-flashed board), it reads P5
+(`DAQ_KG1000_INPUT_DEFAULT`), because AMP1 is defective on this board.
 GroundStation learns the input in use from the report stream,
 `DAQ_LOADCELL_CHAMBER` for AMP1 and tagged `DAQ_KG1000_SELECTED` for P5, and
 keeps one KG1000 calibration profile per input: switching asks for a new zero
