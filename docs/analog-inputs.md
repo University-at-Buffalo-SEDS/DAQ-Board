@@ -283,6 +283,8 @@ validation remains required, especially for ADC accuracy and sustained throughpu
 GroundStation's 50 kg selector switches between AMP2/P8 (source 0) and P6
 pin 3 (+) minus pin 4 (-), MCP differential scan channel 9 (source 1).
 The managed `DAQ_KG50_INPUT` UInt8 packet (ID 147) selects the source.
+P6 is the built-in default (`DAQ_KG50_INPUT_DEFAULT` in `daq_acq_schedule.h`):
+a board with no stored selection and no station value reads P6.
 P6 uses CONFIG2=0xEF, PGA **16x**, in its own slot scan after the unity-gain
 fast pair; every configuration change is a DMA burst written while the ADC is
 in standby, followed by a settling gap of at least 10 us before START.

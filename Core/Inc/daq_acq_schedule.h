@@ -50,6 +50,12 @@
 #define DAQ_ACQ_TEMPERATURE_FRAME 8U /* FILL only */
 #define DAQ_ACQ_ITEM_TEMPERATURE 12U /* MCP3564R TEMP channel ID */
 #define DAQ_ACQ_ITEM_P6 9U           /* CH2-CH3 differential channel ID */
+#define DAQ_ACQ_KG50_AMP2 0U
+#define DAQ_ACQ_KG50_P6 1U
+/* KG50 input used until the flash copy or GroundStation says otherwise: P6. */
+#ifndef DAQ_KG50_INPUT_DEFAULT
+#define DAQ_KG50_INPUT_DEFAULT DAQ_ACQ_KG50_P6
+#endif
 /* KG1000 input on P5: pins 3/4 are MCP3564R CH4/CH5, read as the ADC's own
  * differential channel DIFF C (channel ID 10, SCAN bit 10), never two
  * single-ended conversions subtracted in software. A different pair is this

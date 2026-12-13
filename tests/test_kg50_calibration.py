@@ -39,7 +39,7 @@ typedef struct { float kg1000_slope, kg1000_intercept, iadc_slope, iadc_intercep
 #define DAQ_MCP_VREF_RESTORED 0x2U
 static volatile float g_mcp3564r_vref_v = 2.4f;
 static float mcp3564r_vref_v(void) { return g_mcp3564r_vref_v; }
-static unsigned requested_input;
+static unsigned requested_input=99;
 static void mcp3564r_request_kg50_input(uint8_t input) { requested_input=input; }
 static void mcp3564r_request_kg1000_input(uint8_t input) { (void)input; }
 #define SEDS_OK 0
@@ -101,17 +101,23 @@ int main(void) {
   assert(g_daq_calibration_restores==1 && fabsf(g_calibration.kg1000_slope*k-2)<1e-6f);
   assert(g_calibration.kg1000_intercept==3 && g_calibration.iadc_slope==4 && g_calibration.iadc_intercept==5);
   assert(g_daq_calibration_migrations==1 && persisted_len==sizeof(daq_calibration_t)+4);
-  assert(requested_input==0 && g_daq_kg50_input_restores==0); /* Blank board stays on AMP2. */
+  /* Blank board: nothing requested, the built-in P6 default stays. */
+  assert(requested_input==99 && g_daq_kg50_input_restores==0 && g_kg50_input_applied==1 && !g_kg50_input_restored);
   /* The identity default was raw-identity; it stays kg-identical in volts. */
   assert(fabsf(daq_calibration_apply_kg50(&g_calibration,5*k)-5)<1e-5f);
   ticks=500; assert(daq_calibration_poll(&router)==0);
   assert(requests[10]==1 && requests[11]==1); /* the reference is requested like the input */
-  uint8_t input=1;
+  /* The station selects AMP2: applied and persisted. */
+  uint8_t input=0;
   SedsPacketView source_packet={147,&input,1};
+  assert(apply_kg50_input(&source_packet,NULL)==SEDS_OK && requested_input==0);
+  assert(persisted_input==0 && persisted_input_len==1 && input_writes==1 && g_kg50_input_applied==0);
+  /* Then P6. */
+  input=1;
   assert(apply_kg50_input(&source_packet,NULL)==SEDS_OK && requested_input==1);
-  assert(persisted_input==1 && input_writes==1);
+  assert(persisted_input==1 && input_writes==2);
   /* Repeating the same selection must not spend a flash write. */
-  assert(apply_kg50_input(&source_packet,NULL)==SEDS_OK && input_writes==1);
+  assert(apply_kg50_input(&source_packet,NULL)==SEDS_OK && input_writes==2);
   /* Reboot: the selection comes back from flash before any network value. */
   requested_input=0; g_kg50_input_stored=0; g_restore_attempted=false;
   daq_calibration_restore();
@@ -120,7 +126,11 @@ int main(void) {
   input=0; fail_persist=1;
   assert(apply_kg50_input(&source_packet,NULL)==SEDS_OK && requested_input==0 && persisted_input==1);
   unsigned errors=g_daq_calibration_errors; assert(errors>0);
-  fail_persist=0; assert(apply_kg50_input(&source_packet,NULL)==SEDS_OK && persisted_input==0 && input_writes==2);
+  fail_persist=0; assert(apply_kg50_input(&source_packet,NULL)==SEDS_OK && persisted_input==0 && input_writes==3);
+  /* Reboot without the station: a stored AMP2 beats the built-in P6 default. */
+  requested_input=99; g_kg50_input_stored=1; g_kg50_input_applied=1; g_restore_attempted=false;
+  daq_calibration_restore();
+  assert(requested_input==0 && g_kg50_input_stored==0 && g_kg50_input_applied==0 && g_daq_kg50_input_restores==2);
   /* A corrupt record is ignored rather than selecting an unknown input. */
   persisted_input=7; requested_input=1; g_restore_attempted=false;
   daq_calibration_restore();

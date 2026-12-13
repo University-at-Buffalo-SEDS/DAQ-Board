@@ -109,8 +109,8 @@ typedef struct
   uint8_t recovery_failed;
 } mcp3564r_thread_state_t;
 static mcp3564r_thread_state_t g_mcp3564r_thread;
-static volatile uint8_t g_kg50_input_requested;
-static volatile uint8_t g_kg50_input_active;
+static volatile uint8_t g_kg50_input_requested = DAQ_KG50_INPUT_DEFAULT;
+static volatile uint8_t g_kg50_input_active = DAQ_KG50_INPUT_DEFAULT;
 static volatile uint8_t g_profile_requested;
 static volatile uint8_t g_kg1000_input_requested = DAQ_KG1000_INPUT_DEFAULT;
 mcp3564r_diag_t g_mcp3564r_diag;

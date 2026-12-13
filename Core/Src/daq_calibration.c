@@ -40,14 +40,18 @@ static bool g_vref_network_value_seen;
 static float g_vref_stored = MCP3564R_NOMINAL_VREF_V;
 static bool g_persist_ready;
 #ifdef TELEMETRY_ENABLED
-static uint8_t g_kg50_input_stored;
+/* daq_acq_schedule.h: P6. Repeated for host harnesses. */
+#ifndef DAQ_KG50_INPUT_DEFAULT
+#define DAQ_KG50_INPUT_DEFAULT 1U
+#endif
+static uint8_t g_kg50_input_stored = DAQ_KG50_INPUT_DEFAULT;
 static bool g_network_value_seen;
 static bool g_kg50_network_value_seen;
 static bool g_thermal_network_value_seen;
 static bool g_filter_network_value_seen;
 static bool g_input_network_value_seen;
 static bool g_kg50_input_restored;
-static uint8_t g_kg50_input_applied;
+static uint8_t g_kg50_input_applied = DAQ_KG50_INPUT_DEFAULT;
 static bool g_kg50_input_bench;
 /* daq_acq_schedule.h: P5 (AMP1 is defective). Repeated for host harnesses. */
 #ifndef DAQ_KG1000_INPUT_DEFAULT

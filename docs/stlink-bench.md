@@ -459,8 +459,8 @@ input, byte 2 = 1 when flash now holds it, byte 3 reserved.
 ## KG50 input (why CH9 can be blank)
 
 The 50 kg load cell is wired to one of two inputs, chosen by the station's
-managed variable `DAQ_KG50_INPUT`: AMP2/P8 (MCP CH1, the default) or the P6
-bridge read differentially at PGA x16 (scan item CH9). The frame engine
+managed variable `DAQ_KG50_INPUT`: AMP2/P8 (MCP CH1) or the P6
+bridge read differentially at PGA x16 (scan item CH9, the default). The frame engine
 gives the selected input the KG50 slot in every frame; the other input is
 only as useful as its wiring:
 

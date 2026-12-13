@@ -6,6 +6,7 @@
  *
  * Usage: acq_engine_sim <seconds> <slow_ppm> <drop_drdy_every> <launch_from_ms>
  *                       <launch_until_ms> <kg50_input> [input_waveform]
+ * <kg50_input> "default" requests nothing (the built-in DAQ_KG50_INPUT_DEFAULT).
  * Prints one line per sample: "S <channel> <sample_us> <frame> <profile> <slot> <code>"
  * then "D <name> <value>" diagnostics. Options (comma-separated):
  *   artefact     add a code offset to every conversion that directly follows
@@ -208,7 +209,7 @@ int main(int argc, char **argv)
   drop_every = (unsigned)atoi(argv[3]);
   const uint64_t launch_from = (uint64_t)atoll(argv[4]) * 1000U;
   const uint64_t launch_until = (uint64_t)atoll(argv[5]) * 1000U;
-  const uint8_t kg50 = (uint8_t)atoi(argv[6]);
+  const int kg50 = strcmp(argv[6], "default") ? atoi(argv[6]) : -1; /* default: no request */
   if (argc > 7) {
     char options[256];
     snprintf(options, sizeof options, "%s", argv[7]);
@@ -229,7 +230,7 @@ int main(int argc, char **argv)
   g_spi.hdmatx = &g_dma_tx; g_spi.hdmarx = &g_dma_rx;
   now_us = 5000;
   sync_timers();
-  mcp3564r_request_kg50_input(kg50);
+  if (kg50 >= 0) mcp3564r_request_kg50_input((uint8_t)kg50);
   if (kg1000_input >= 0) mcp3564r_request_kg1000_input((uint8_t)kg1000_input);
   /* Bring-up as the acquisition thread does it (daq_acq_init.h): retried
    * with backoff while the device does not answer. */

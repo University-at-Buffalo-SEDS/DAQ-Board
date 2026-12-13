@@ -116,6 +116,8 @@ def floats(values):
 
 # Flag bit 11: the applied 1000 kg input, P5 by default (AMP1 is defective).
 P5_DEFAULT = 1 << 11
+# Flag bit 8: the applied 50 kg input, P6 by default.
+P6_DEFAULT = 1 << 8
 
 class ConfigIdentityTests(unittest.TestCase):
     @classmethod
@@ -150,8 +152,8 @@ class ConfigIdentityTests(unittest.TestCase):
 
     def test_wiped_storage_reports_the_default_identity_until_the_station_values_arrive(self):
         rows = self.run_case("wiped")
-        self.assertEqual(rows["boot"], (crc(DEFAULT), P5_DEFAULT), 'the nominal 2.4 V reference until the station sends one')
-        self.assertEqual(rows["partial"], (crc(LOADCELL + DEFAULT[4:]), 0x01 | P5_DEFAULT))
+        self.assertEqual(rows["boot"], (crc(DEFAULT), P6_DEFAULT | P5_DEFAULT), 'the nominal 2.4 V reference until the station sends one')
+        self.assertEqual(rows["partial"], (crc(LOADCELL + DEFAULT[4:]), 0x01 | P6_DEFAULT | P5_DEFAULT))
         self.assertEqual(rows["station"], (crc(LOADCELL + KG50 + THERMAL + FILTER), 0x1F | (1 << 8) | P5_DEFAULT))
 
     def test_a_refused_value_leaves_the_identity_of_the_applied_one(self):

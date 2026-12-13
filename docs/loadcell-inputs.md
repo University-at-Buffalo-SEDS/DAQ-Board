@@ -57,8 +57,10 @@ calibration coefficients onto the 50 kg cell would not be appropriate.
 GroundStation owns the selection (Settings, Ground Station, Loadcells) and sends
 it as the read-only `DAQ_KG50_INPUT` variable. The DAQ keeps a flash copy, so a
 reboot without GroundStation resumes the same input instead of falling back to
-AMP2. GroundStation's value overrides that copy as soon as it arrives: its file
-holds the operator's selection and the calibration bound to that input.
+the default. GroundStation's value overrides that copy as soon as it arrives: its
+file holds the operator's selection and the calibration bound to that input.
+With neither (a blank or factory-flashed board), it reads P6
+(`DAQ_KG50_INPUT_DEFAULT`). The on-board AMP2 coefficients never apply to P6.
 
 GroundStation learns the input in use from the report stream, `KG50` for AMP2
 and tagged `DAQ_KG50_SELECTED` for P6, and re-sends its selection while they differ.
