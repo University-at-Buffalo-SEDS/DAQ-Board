@@ -36,10 +36,15 @@ static struct { uint8_t open; char name[72]; } g_sd_regular_log, g_sd_launch_log
 @CODE@
 static unsigned char *card, cache[16384];
 static unsigned long writes;
+static int fail_reads;
 static void driver(FX_MEDIA *m)
 {
   unsigned char *at = card + 512UL * (m->fx_media_driver_logical_sector + m->fx_media_hidden_sectors);
   const size_t n = 512UL * m->fx_media_driver_sectors;
+  if (fail_reads && m->fx_media_driver_request == FX_DRIVER_READ) {
+    m->fx_media_driver_status = FX_IO_ERROR;
+    return;
+  }
   switch (m->fx_media_driver_request) {
   case FX_DRIVER_READ: memcpy(m->fx_media_driver_buffer, at, n); break;
   case FX_DRIVER_WRITE: memcpy(at, m->fx_media_driver_buffer, n); ++writes; break;
@@ -107,6 +112,18 @@ static void expect_end(int dir, int i)
 { char name[512]; uint32_t size; uint8_t flags; CHECK(ask(dir, i, name, &size, &flags) == SD_FILE_STATUS_END); }
 static void whole(int dir, int n) { for (int i = 0; i < n; ++i) expect(dir, i); expect_end(dir, n); }
 
+static void read_error(void)
+{
+  add(1, 0);
+  OK(fx_media_close(&g_sd_media));
+  OK(fx_media_open(&g_sd_media, "Archive card", driver, FX_NULL, cache, sizeof cache));
+  OK(fx_media_cache_invalidate(&g_sd_media));
+  char name[512]; uint32_t size = 0; uint8_t flags = 0;
+  fail_reads = 1;
+  CHECK(ask(1, 0, name, &size, &flags) == SD_FILE_STATUS_IO_ERROR);
+  fail_reads = 0;
+  expect(1, 0); expect_end(1, 1); expect_end(2, 0);
+}
 static void count(int n)
 {
   for (int i = 0; i < n; ++i) add(0, i);
@@ -176,7 +193,8 @@ int main(int argc, char **argv)
   CHECK(argc == 3); fx_system_initialize();
   const int small = atoi(argv[2]);       /* 512-byte clusters: 16 entries each; else the board's 32 KiB */
   if (small) mount(100000, 1); else mount(8000000, 64);
-  if (!strcmp(argv[1], "two")) two();
+  if (!strcmp(argv[1], "read_error")) read_error();
+  else if (!strcmp(argv[1], "two")) two();
   else if (!strcmp(argv[1], "skip")) skip();
   else if (!strcmp(argv[1], "open")) open_log();
   else if (!strcmp(argv[1], "added")) added(!small);
@@ -232,6 +250,9 @@ class SdListFilexTest(unittest.TestCase):
 
     def test_sparse_duplicate_and_rewound_page_requests(self):
         self.run_case('pages')
+
+    def test_media_read_failure_is_not_an_empty_directory(self):
+        self.run_case('read_error')
 
     def test_two_folders_in_turn(self):
         self.run_case('two')

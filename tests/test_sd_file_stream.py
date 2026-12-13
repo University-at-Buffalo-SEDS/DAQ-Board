@@ -580,6 +580,11 @@ static UINT fx_directory_default_set(FX_MEDIA *m, CHAR *path)
         m->dir = i; m->fx_media_default_path.fx_path_directory.fx_dir_entry_file_size = 0; return FX_SUCCESS; }
     m->dir = -2; return FX_NOT_FOUND;
 }
+static UINT fx_directory_attributes_read(FX_MEDIA *m, CHAR *path, UINT *attr)
+{
+    (void)m; (void)path; (void)attr;
+    return dir_fail ? FX_IO_ERROR : FX_NOT_FOUND;
+}
 static UINT fx_directory_next_full_entry_find(FX_MEDIA *m, CHAR *name, UINT *attr, ULONG *size,
     UINT *y, UINT *mo, UINT *d, UINT *h, UINT *mi, UINT *s)
 {
