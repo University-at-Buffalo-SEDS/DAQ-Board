@@ -35,6 +35,12 @@ GND. P4 pins 1/6 supply +3V3A/+12VA respectively; P5/P6 pins 1/6 supply +VREF_BU
 These are supply outputs, not analog input pins. Input clamp rails and connector
 supply voltages do not specify a calibrated measurement range.
 
+The host test `tests/test_mcp3564r_sample.py` supplies completed ADC
+conversion words to the driver’s sample queue. Each external result keeps the
+channel tag and signed code from that word. Two separate input readings produce
+two tagged results. The test does not select a scan, set a gain or measure
+the connected hardware.
+
 ## Nominal conversion and acquisition
 
 STM32 ADC1 uses single-ended 14-bit conversion; ADC4 uses 12-bit conversion.
