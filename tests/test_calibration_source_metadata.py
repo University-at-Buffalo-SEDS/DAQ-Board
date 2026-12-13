@@ -23,6 +23,7 @@ class CalibrationSourceMetadataTests(unittest.TestCase):
 #define DAQ_KG50_MEDIAN UINT32_MAX
 #define DAQ_KG50_REPORT_US UINT32_MAX
 static float mcp3564r_vref_v(void) { return 1.0f; }
+static unsigned mcp3564r_kg1000_input_active(void) { return 0U; }
 '''
         main = '''
 int main(void) {

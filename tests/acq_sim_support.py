@@ -99,6 +99,8 @@ def run(seconds=2.0, slow_ppm=0, drop_every=0, launch=(0, 0), kg50=1, waveform='
             diag[parts[1]] = int(parts[2])
         elif parts[0] == 'C':
             configs.append(tuple(map(int, parts[1:])))
+        elif parts[0] == 'V':
+            diag.setdefault('volts', []).append(tuple(map(int, parts[1:])))
     if configs:
         diag['configs'] = configs
     return samples, diag

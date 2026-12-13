@@ -50,8 +50,13 @@ typedef struct
 } sd_raw_adc_record_t;
 _Static_assert(sizeof(sd_raw_adc_record_t) == 40U, "The over-range flag uses padding: compact records stay 40 B");
 /* MCP3564R records carry microsecond capture times (uptime_ticks in us). */
-static inline int sd_raw_channel_has_us(uint8_t channel) { return channel < 8U || channel == 9U; }
-/* Raw-record channels beyond the MCP3564R (0..7, 9): the board supply from
+/* KG1000 on P5 (MCP3564R differential CH4-CH5, scan channel 10, x4):
+ * raw_adc_code is the signed differential code, raw_value and
+ * calibrated_value are input volts (code x VREF / 2^23 / 4). Its own number,
+ * because 10 already names the board supply below. */
+#define SD_RAW_CHANNEL_KG1000_P5 13U
+static inline int sd_raw_channel_has_us(uint8_t channel) { return channel < 8U || channel == 9U || channel == SD_RAW_CHANNEL_KG1000_P5; }
+/* Raw-record channels beyond the MCP3564R (0..7, 9, 13): the board supply from
  * ADC1, in the same record stream, clock and sequence as the load cells.
  * raw_adc_code/raw_value are the ADC1 code and pin volts; calibrated_value
  * is the board input voltage (V) or current (A). */

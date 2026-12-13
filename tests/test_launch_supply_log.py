@@ -92,6 +92,7 @@ static void mcp3564r_request_profile(uint8_t profile) { requested_profile = prof
 #define SD_RAW_CHANNEL_INPUT_VOLTAGE 10U
 #define SD_RAW_CHANNEL_INPUT_CURRENT 11U
 #define SD_RAW_CHANNEL_VDDA 12U
+#define SD_RAW_CHANNEL_KG1000_P5 13U
 typedef unsigned UINT;
 typedef struct { uint32_t monotonic_ms; float input_voltage_v, input_current_a, pin_v[2]; int32_t code[2];
                  float vdda_v; int32_t vrefint_code; } daq_supply_sample_t;

@@ -11,7 +11,7 @@
 /* MCP3564R frame engine (daq_acq_schedule.h has the schedule itself).
  *
  * Interrupts, in order within one frame:
- *   TIM2 CC1  frame tick: START scan A (KG1000 + chamber), 1-byte DMA
+ *   TIM2 CC1  frame tick: START scan A (KG1000 input + chamber), 1-byte DMA
  *   EXTI10    DRDY: timestamp, 5-byte DMA read
  *   SPI2 EOT  read done: queue the sample; after scan A's last channel,
  *             write the slot configuration (10-byte DMA, ADC in standby)
@@ -62,7 +62,7 @@ typedef struct
   uint32_t raw32;
   uint32_t t_us;   /* TIM2 microseconds at the conversion midpoint */
   uint32_t frame;
-  uint32_t meta;   /* bit 0: LAUNCH profile, bit 1: slot scan */
+  uint32_t meta;   /* bit 0: LAUNCH profile, bit 1: slot scan, bits 2-4: CONFIG2 GAIN */
 } mcp3564r_sample_entry_t;
 
 enum { ST_STOPPED = 0, ST_IDLE, ST_FAST_START, ST_FAST_CONV, ST_SLOT_CONFIG,
@@ -78,9 +78,10 @@ typedef struct
   volatile uint32_t dma_started_ms;
   /* Current frame. */
   uint32_t frame, frame_start_us;
-  uint8_t profile, kg50, seen;
+  uint8_t profile, kg50, kg1000, seen;
   daq_acq_scan_t scan;        /* scan in progress */
   uint8_t loaded_profile;     /* profile of the scan A configuration loaded */
+  uint8_t loaded_kg1000;      /* KG1000 input of the scan A configuration loaded */
   uint32_t slot_start_us;
   uint32_t hal_offset_us;     /* TIM2 - offset = HAL microseconds (mod 2^32) */
   uint64_t now_state_us;      /* thread-side 64-bit extension */
@@ -111,6 +112,7 @@ static mcp3564r_thread_state_t g_mcp3564r_thread;
 static volatile uint8_t g_kg50_input_requested;
 static volatile uint8_t g_kg50_input_active;
 static volatile uint8_t g_profile_requested;
+static volatile uint8_t g_kg1000_input_requested;
 mcp3564r_diag_t g_mcp3564r_diag;
 volatile uint32_t g_mcp3564r_init_status = UINT32_MAX;
 volatile uint32_t g_mcp3564r_dma_timeout_count;
@@ -122,6 +124,8 @@ static uint8_t g_mcp3564r_rx_frame[MCP3564R_DMA_ALIGNMENT] MCP3564R_DMA_ALIGN;
 
 void mcp3564r_request_kg50_input(uint8_t input) { if (input <= 1U) g_kg50_input_requested = input; }
 uint8_t mcp3564r_kg50_input(void) { return g_kg50_input_active; }
+void mcp3564r_request_kg1000_input(uint8_t input) { if (input <= DAQ_ACQ_KG1000_P5) g_kg1000_input_requested = input; }
+uint8_t mcp3564r_kg1000_input(void) { return g_mcp3564r_kg1000_input_active; }
 void mcp3564r_request_profile(uint8_t profile) { if (profile <= DAQ_ACQ_PROFILE_LAUNCH) g_profile_requested = profile; }
 uint8_t mcp3564r_profile(void) { return g_mcp3564r.loaded_profile; }
 
@@ -245,7 +249,8 @@ static void acq_read(uint32_t drdy_us)
 static void acq_load_next_fast(void)
 {
   g_mcp3564r.loaded_profile = g_profile_requested;
-  const daq_acq_scan_t next = daq_acq_fast_scan(g_mcp3564r.loaded_profile);
+  g_mcp3564r.loaded_kg1000 = g_kg1000_input_requested;
+  const daq_acq_scan_t next = daq_acq_fast_scan(g_mcp3564r.loaded_profile, g_mcp3564r.loaded_kg1000);
   acq_send_config(&next, ST_FAST_CONFIG);
 }
 
@@ -254,7 +259,8 @@ static void acq_push(uint32_t raw32, uint32_t t_us)
 {
   mcp3564r_sample_entry_t entry = {raw32, t_us, g_mcp3564r.frame,
       (g_mcp3564r.profile == DAQ_ACQ_PROFILE_LAUNCH ? 1U : 0U) |
-      (g_mcp3564r.scan.item != DAQ_ACQ_ITEM_NONE ? 2U : 0U)};
+      (g_mcp3564r.scan.item != DAQ_ACQ_ITEM_NONE ? 2U : 0U) |
+      ((uint32_t)((g_mcp3564r.scan.config2 >> 3U) & 7U) << 2U)};
   const uint32_t mask = __get_PRIMASK();
   __disable_irq();
   if (g_mcp3564r.queue_count >= MCP3564R_SAMPLE_QUEUE_DEPTH)
@@ -286,7 +292,8 @@ static void acq_scan_done(void)
     {
       /* Scan A ran long: drop this slot, never the next frame's scan A. */
       ++g_mcp3564r_diag.slots_skipped;
-      if (g_mcp3564r.loaded_profile != g_profile_requested) acq_load_next_fast();
+      if (g_mcp3564r.loaded_profile != g_profile_requested || g_mcp3564r.loaded_kg1000 != g_kg1000_input_requested)
+        acq_load_next_fast();
       else { g_mcp3564r.state = ST_IDLE; g_mcp3564r.dma_busy = 0U; }
       return;
     }
@@ -367,7 +374,7 @@ void mcp3564r_dma_complete(void)
       }
       else if (g_mcp3564r.state == ST_RESTART_CONFIG)
       {
-        const daq_acq_scan_t fast = daq_acq_fast_scan(g_mcp3564r.loaded_profile);
+        const daq_acq_scan_t fast = daq_acq_fast_scan(g_mcp3564r.loaded_profile, g_mcp3564r.loaded_kg1000);
         acq_begin_scan(&fast, ST_FAST_START, g_mcp3564r.frame_start_us);
       }
       else
@@ -410,11 +417,13 @@ static void acq_frame_tick(void)
   g_mcp3564r.profile = g_mcp3564r.loaded_profile;
   g_mcp3564r.kg50 = g_kg50_input_requested;
   g_kg50_input_active = g_mcp3564r.kg50;
+  g_mcp3564r.kg1000 = g_mcp3564r.loaded_kg1000;
+  g_mcp3564r_kg1000_input_active = g_mcp3564r.kg1000;
   g_mcp3564r.pending_drdy = 0U;
   TIM2->DIER &= ~TIM_DIER_CC2IE;
   if (state == ST_IDLE)
   {
-    const daq_acq_scan_t fast = daq_acq_fast_scan(g_mcp3564r.profile);
+    const daq_acq_scan_t fast = daq_acq_fast_scan(g_mcp3564r.profile, g_mcp3564r.kg1000);
     acq_begin_scan(&fast, ST_FAST_START, g_mcp3564r.frame_start_us);
     return;
   }
@@ -424,7 +433,10 @@ static void acq_frame_tick(void)
   ++g_mcp3564r_diag.scans_timed_out;
   g_mcp3564r.loaded_profile = g_profile_requested;
   g_mcp3564r.profile = g_mcp3564r.loaded_profile;
-  const daq_acq_scan_t fast = daq_acq_fast_scan(g_mcp3564r.profile);
+  g_mcp3564r.loaded_kg1000 = g_kg1000_input_requested;
+  g_mcp3564r.kg1000 = g_mcp3564r.loaded_kg1000;
+  g_mcp3564r_kg1000_input_active = g_mcp3564r.kg1000;
+  const daq_acq_scan_t fast = daq_acq_fast_scan(g_mcp3564r.profile, g_mcp3564r.kg1000);
   g_mcp3564r.scan = fast;
   acq_send_config(&fast, ST_RESTART_CONFIG);
 }
@@ -493,7 +505,8 @@ static int mcp3564r_device_setup(void)
   uint8_t burst[DAQ_ACQ_CONFIG_BURST_BYTES];
   uint8_t status = 0U;
   g_mcp3564r.loaded_profile = g_profile_requested;
-  const daq_acq_scan_t fast = daq_acq_fast_scan(g_mcp3564r.loaded_profile);
+  g_mcp3564r.loaded_kg1000 = g_kg1000_input_requested;
+  const daq_acq_scan_t fast = daq_acq_fast_scan(g_mcp3564r.loaded_profile, g_mcp3564r.loaded_kg1000);
   daq_acq_config_burst(&fast, burst);
   HAL_StatusTypeDef result = mcp3564r_blocking(&reset, 1U, NULL);
   if (result == HAL_OK) result = mcp3564r_blocking(burst, sizeof(burst), NULL);
@@ -658,7 +671,9 @@ UINT mcp3564r_get_sample(mcp3564r_sample_t *sample)
   sample->channel = (uint8_t)(entry.raw32 >> 28U);
   sample->sample_valid = valid;
   sample->code = code;
-  sample->voltage_v = mcp3564r_code_to_voltage(code) / (sample->channel == DAQ_ACQ_ITEM_P6 ? MCP3564R_P6_GAIN : 1.0f);
+  /* Input volts: divided by the PGA gain of the scan that took it (x16 P6,
+   * x4 P5 and the chamber beside it, x1 otherwise). */
+  sample->voltage_v = mcp3564r_code_to_voltage(code) / daq_acq_config2_gain((uint8_t)(((entry.meta >> 2U) & 7U) << 3U));
   /* Every channel, KG1000 and KG50 included, reports ADC-pin volts. */
   sample->raw_value = sample->voltage_v;
   if (valid)

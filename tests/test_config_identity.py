@@ -51,12 +51,13 @@ HARNESS = r'''
 volatile uint32_t g_telemetry_discovery_seen=1, g_reliable_refusal_count;
 static uint32_t tick;
 static int have_record;
-static SedsResult (*callbacks[7])(const SedsPacketView*,void*);
+static SedsResult (*callbacks[8])(const SedsPacketView*,void*);
 /* A record saved by volts firmware (calibration, then the volts mark), so
  * restore applies it as stored without the raw-scale migration. */
 static const struct {float v[17]; uint32_t units;} stored_record={{STORED},0x56544C56u};
 uint32_t HAL_GetTick(void){return tick;}
 void mcp3564r_request_kg50_input(uint8_t input){(void)input;}
+void mcp3564r_request_kg1000_input(uint8_t input){(void)input;}
 void sd_card_set_calibration(const daq_calibration_t *c){(void)c;}
 int persistent_store_init(void){return 0;}
 int persistent_store_get(uint32_t k,void*v,size_t*n){

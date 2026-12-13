@@ -20,7 +20,8 @@ HEADERS = {
     "main.h": "#pragma once\n#include <stdint.h>\nuint32_t HAL_GetTick(void);\n"
               "static inline uint32_t __get_PRIMASK(void){return 0U;}\n"
               "static inline void __disable_irq(void){}\nstatic inline void __enable_irq(void){}\n",
-    "mcp3564r.h": "#pragma once\n#include <stdint.h>\nvoid mcp3564r_request_kg50_input(uint8_t input);\n",
+    "mcp3564r.h": "#pragma once\n#include <stdint.h>\nvoid mcp3564r_request_kg50_input(uint8_t input);\n"
+                  "void mcp3564r_request_kg1000_input(uint8_t input);\n",
     "sd_card.h": "#pragma once\n#include \"daq_calibration.h\"\n"
                  "void sd_card_set_calibration(const daq_calibration_t *calibration);\n",
     "persistent_store.h": "#pragma once\n#include <stddef.h>\n#include <stdint.h>\n"
@@ -41,7 +42,7 @@ HEADERS = {
     "sedsnet_config.h": "#pragma once\n#define SEDS_DT_DAQ_LOADCELL_CALIBRATION 1U\n"
                         "#define SEDS_DT_DAQ_KG50_CALIBRATION 2U\n#define SEDS_DT_DAQ_THERMAL_CALIBRATION 3U\n"
                         "#define SEDS_DT_DAQ_FILTER_CALIBRATION 4U\n#define SEDS_DT_DAQ_KG50_INPUT 5U\n"
-                        "#define SEDS_DT_DAQ_MCP_REFERENCE 6U\n",
+                        "#define SEDS_DT_DAQ_MCP_REFERENCE 6U\n#define SEDS_DT_DAQ_KG1000_INPUT 7U\n",
     "board_recovery_transport.h": "#pragma once\n#include <stdint.h>\nextern volatile uint32_t g_reliable_refusal_count;\n",
 }
 
@@ -57,9 +58,10 @@ static int fail_write, store_ready=1;
 static unsigned writes, clears, requests, sd_sets;
 static daq_calibration_t stored;
 static uint32_t stored_units;
-static SedsResult (*callbacks[7])(const SedsPacketView*,void*);
+static SedsResult (*callbacks[8])(const SedsPacketView*,void*);
 uint32_t HAL_GetTick(void){return tick;}
 void mcp3564r_request_kg50_input(uint8_t input){(void)input;}
+void mcp3564r_request_kg1000_input(uint8_t input){(void)input;}
 void sd_card_set_calibration(const daq_calibration_t *c){(void)c;++sd_sets;}
 int persistent_store_init(void){return store_ready?0:2;}
 int persistent_store_get(uint32_t k,void*v,size_t*n){(void)k;(void)v;(void)n;return 1;}

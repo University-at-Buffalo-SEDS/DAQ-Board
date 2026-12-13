@@ -29,17 +29,17 @@ Related pages:
 ```mermaid
 flowchart LR
   subgraph Sensors
-    KG1000["KG1000 bridge<br/>P7 -> AMP1"]
+    KG1000["KG1000 bridge: P7 -> AMP1<br/>or P5 direct (CH4-CH5, x4)"]
     PT["Chamber PT PX309<br/>P4/3 HVAIN1, 10k:1k"]
     KG50["KG50: P6 bridge (x16)<br/>or P8 -> AMP2"]
-    AUX["CH1..CH7 spare/legs<br/>HVAIN2 (excitation option)"]
+    AUX["P6 legs CH2/CH3 (P6 selected)<br/>HVAIN2 (excitation option)"]
     TEMP["MCP3564R die temperature"]
     INT["VMAIN, IMON, ISENSE,<br/>SAR_IN1..8 (ADC1, ADC4)"]
     VB["ValveBoard OX-tank PT<br/>VALVE_PRESSURE_SD_V1 (CAN)"]
   end
   subgraph MCP["MCP3564R (SPI2, DMA)"]
-    A["scan A every 1 ms<br/>CH6 + CH0"]
-    B["slot scan B<br/>KG50 / TEMP / aux"]
+    A["scan A every 1 ms<br/>CH6 + KG1000 input"]
+    B["slot scan B<br/>KG50 / TEMP / P6 legs"]
   end
   KG1000 --> A
   PT --> A
@@ -63,15 +63,17 @@ flowchart LR
   GS --> REC["rolling segments, event captures,<br/>board_sd attachments, lead-up"]
 ```
 
-**Fast channels.** These are the KG1000 thrust cell and the chamber PT.
+**Fast channels.** These are the KG1000 thrust cell (AMP1 on CH0, or P5 as
+the differential channel CH4-CH5 at x4) and the chamber PT.
 
 - Each is converted at exactly 1 kHz, triggered by a timer.
 - Every conversion is written to SD with a microsecond timestamp.
 - The network gets 50 Hz values: the mean of each 20 ms bin of a 3-sample
   running median.
 
-**Slow channels.** These are KG50, the die temperature, auxiliary inputs and
-the board supply.
+**Slow channels.** These are KG50, the die temperature, P6's legs (while P6
+is the KG50 input) and the board supply. Only the used channels are
+converted: unselected inputs and spare inputs are never scanned.
 
 - They share the rest of the ADC time.
 - Each still has every raw conversion on SD.
@@ -110,8 +112,14 @@ AZ_MUX; DMCLK = 16 MHz / PRE / 4.
 
 | Profile | Scan A (KG1000 + chamber) | Slot start | Slot item | Frame end (model + margins) |
 |---|---|---|---|---|
-| FILL (default) | OSR 128, 2 × 192 µs = 384 µs | 436 µs | KG50 / aux: OSR 256, 384 µs; TEMP: MCLK/4, OSR 64, 384 µs | 872 µs |
-| LAUNCH | OSR 256, 2 × 384 µs = 768 µs | 832 µs | KG50 / aux: OSR 64, 96 µs | 971 µs |
+| FILL (default) | OSR 128, 2 × 192 µs = 384 µs | 436 µs | KG50 / legs: OSR 256, 384 µs; TEMP: MCLK/4, OSR 64, 384 µs | 872 µs |
+| LAUNCH | OSR 256, 2 × 384 µs = 768 µs | 832 µs | KG50 / legs: OSR 64, 96 µs | 971 µs |
+
+Scan A is the same for both KG1000 inputs except for the channel and the PGA
+gain: AMP1 (CH0) at x1, or P5 (SCAN channel 10, CH4-CH5) at x4 with the
+chamber at x4 too ([analog-inputs.md](analog-inputs.md#selectable-p5-1000-kg-input)).
+In descending scan order P5 converts first and the chamber second; with AMP1
+the chamber is first.
 
 The margins are 3 % plus 10 µs per scan, an 8 µs read, a 12 µs configuration
 burst and a 10 µs settling gap. `_Static_assert`s reject a frame that does not
@@ -154,18 +162,32 @@ The pattern repeats every 10 frames (10 ms):
 |---|---|---|
 | 0–7 | selected KG50 (P6 at ×16, or AMP2 CH1) | selected KG50 |
 | 8 | MCP3564R die temperature (MCLK/4) | selected KG50 |
-| 9 | one auxiliary channel (rotation below) | one auxiliary channel |
+| 9 | health rotation entry (below) | health rotation entry |
 
-**Auxiliary rotation.** It has `DAQ_ACQ_AUX_ROTATION` = 10 entries, one every
-10 ms, so it repeats every 100 ms (`daq_acq_aux_items`).
+**Health rotation (only used channels).** It has `DAQ_ACQ_AUX_ROTATION` = 10
+entries, one every 10 ms, so it repeats every 100 ms (`daq_acq_aux_items`).
 
-- CH2 and CH3 (the P6 legs) open each half of the rotation, back to back, so
-  every 50 ms there is a CH2/CH3 pair 10 ms apart.
-- The other channels fill the remaining slots in turn:
-  - with P6 selected: CH1, CH4, CH5, CH7;
-  - with AMP2 selected: CH4, CH5, CH7.
-- Each auxiliary channel is converted at least every 100 ms.
-- A fast channel or the selected KG50 input never appears in the rotation.
+- With P6 selected, CH2 and CH3 (P6's legs, for its leg-balance and
+  common-mode checks) open each half of the rotation, back to back, so every
+  50 ms there is a CH2/CH3 pair 10 ms apart.
+- An assigned excitation monitor (`DAQ_EXCITATION_ADC_CHANNEL`) takes one
+  entry per half.
+- Every other entry is the selected KG50 input itself.
+- Never scanned: the unselected KG1000 input (CH0 while P5 is selected, P5
+  while AMP1 is), the unselected KG50 input (P6 and its legs while AMP2 is
+  selected, CH1 while P6 is), and the spare inputs CH4, CH5 and CH7.
+
+Resulting conversion rates (conversions per second):
+
+| KG1000 / KG50 input | KG1000 | Chamber | KG50 FILL / LAUNCH | P6 legs | TEMP FILL / LAUNCH |
+|---|---|---|---|---|---|
+| AMP1 / AMP2 | 1000 (CH0, x1) | 1000 (x1) | 900 / 1000 (CH1) | none | 100 / 0 |
+| AMP1 / P6 | 1000 (CH0, x1) | 1000 (x1) | 860 / 960 (P6, x16) | 20 each | 100 / 0 |
+| P5 / AMP2 | 1000 (P5, x4) | 1000 (x4) | 900 / 1000 (CH1) | none | 100 / 0 |
+| P5 / P6 | 1000 (P5, x4) | 1000 (x4) | 860 / 960 (P6, x16) | 20 each | 100 / 0 |
+
+Before this change KG50 had 800 / 900 per second, and CH1 (or the legs),
+CH4, CH5 and CH7 shared the tenth frame (10–20 per second each).
 
 **Profile switching.**
 
@@ -339,12 +361,13 @@ from 16 to 11 records.
 
 | Channel | Sensor / input | ADC, mux, gain | Rate, filter | SD record (sensor, units) | Published (SEDSnet type, rate, filter, BW) | Egress | Latency (published) |
 |---|---|---|---|---|---|---|---|
-| CH0 | KG1000 bridge → AMP1 (P7), ×100.9 | MCP3564R, scan A, gain 1, AZ_MUX | 1000/s; sinc3 OSR 128 (FILL) / 256 (LAUNCH) | `kg1000_v`: ADC-pin V; calibrated kg; µs time | `DAQ_LOADCELL_CHAMBER[0]` (or `KG1000`), 50/s: mean of 20 ms bin of 3-sample median, centre-stamped; BW ≈ 22 Hz | Fast slot class, priority 16, unreliable | bin 20 ms + ≤ 15 ms |
-| CH6 (default) | Chamber PT PX309-1KG5V, P4/3 HVAIN1, 10k:1k, buffer | scan A, gain 1, AZ_MUX | 1000/s; same | `chamber_pressure_v`: connector V; psig | `DAQ_LOADCELL_CHAMBER[1..2]` psig, V, 50/s, same filter; also `DAQ_SDADC_VOLTAGES[4]` at 10 Hz | with KG1000 | bin 20 ms + ≤ 15 ms |
-| CH9 (P6) | KG50 bridge, P6/3 − P6/4, direct | slot, gain 16, AZ_MUX | 800/s FILL (OSR 256), 900/s LAUNCH (OSR 64) | `kg50_p6_v`: input V | `DAQ_KG50_SELECTED [1, V]`, 20/s: mean of 50 ms bin of 5-sample median; BW ≈ 9 Hz, 60 Hz mains nulled | KG50 slot class, priority 16 | bin 50 ms + ≤ 17 ms |
-| CH1 (AMP2) | KG50 alternative, P8 → AMP2 | slot, gain 1 | 800/s / 900/s when selected; else 20/s auxiliary | `kg50_v`: ADC-pin V; calibrated kg | `KG50`, 20/s, same as P6 | KG50 slot class | bin 50 ms + ≤ 17 ms |
-| CH2, CH3 | P6 legs S+, S− (single-ended) | slot, gain 1 | 20/s each (pairs 10 ms apart every 50 ms) | `mcp3564r_ch2_v`, `_ch3_v`: ADC-pin V | `DAQ_SDADC_VOLTAGES[0..1]`, 10 Hz, latest 3-sample median | Weighted interleave, priority 0 | ≤ 250 ms |
-| CH4, CH5, CH7 | spare inputs; CH7 = HVAIN2 (10k:1k) | slot, gain 1 | 10–20/s (rotation) | `mcp3564r_chN_v`: ADC-pin V; connector V | `DAQ_SDADC_VOLTAGES[2,3,5]` 10 Hz, latest 3-sample median, NaN after 300 ms | interleave | ≤ 400 ms |
+| CH0 | KG1000 bridge → AMP1 (P7), ×100.9 (when AMP1 is the KG1000 input) | MCP3564R, scan A, gain 1, AZ_MUX | 1000/s; sinc3 OSR 128 (FILL) / 256 (LAUNCH) | `kg1000_v`: ADC-pin V; calibrated kg; µs time | `DAQ_LOADCELL_CHAMBER[0]` (or `KG1000`), 50/s: mean of 20 ms bin of 3-sample median, centre-stamped; BW ≈ 22 Hz | Fast slot class, priority 16, unreliable | bin 20 ms + ≤ 15 ms |
+| CH10 (P5) | KG1000 bridge, P5/3 − P5/4, direct (when P5 is the KG1000 input) | scan A, gain 4 (chamber too), AZ_MUX | 1000/s; same OSR as CH0 | `kg1000_p5_v` (record channel 13): input V; calibrated = input V | `DAQ_KG1000_SELECTED [1, V, psig, chamber V]`, 50/s, same filter | as CH0 | as CH0 |
+| CH6 (default) | Chamber PT PX309-1KG5V, P4/3 HVAIN1, 10k:1k, buffer | scan A, gain 1 (gain 4 with P5), AZ_MUX | 1000/s; same | `chamber_pressure_v`: connector V; psig | `DAQ_LOADCELL_CHAMBER[1..2]` psig, V, 50/s, same filter; also `DAQ_SDADC_VOLTAGES[4]` at 10 Hz | with KG1000 | bin 20 ms + ≤ 15 ms |
+| CH9 (P6) | KG50 bridge, P6/3 − P6/4, direct | slot, gain 16, AZ_MUX | 860/s FILL (OSR 256), 960/s LAUNCH (OSR 64) | `kg50_p6_v`: input V | `DAQ_KG50_SELECTED [1, V]`, 20/s: mean of 50 ms bin of 5-sample median; BW ≈ 9 Hz, 60 Hz mains nulled | KG50 slot class, priority 16 | bin 50 ms + ≤ 17 ms |
+| CH1 (AMP2) | KG50 alternative, P8 → AMP2 | slot, gain 1 | 900/s / 1000/s when selected; else not scanned | `kg50_v`: ADC-pin V; calibrated kg | `KG50`, 20/s, same as P6 | KG50 slot class | bin 50 ms + ≤ 17 ms |
+| CH2, CH3 | P6 legs S+, S− (single-ended) | slot, gain 1 | 20/s each while P6 is selected (pairs 10 ms apart every 50 ms); else not scanned | `mcp3564r_ch2_v`, `_ch3_v`: ADC-pin V | `DAQ_SDADC_VOLTAGES[0..1]`, 10 Hz, latest 3-sample median | Weighted interleave, priority 0 | ≤ 250 ms |
+| CH4, CH5, CH7 | spare inputs (CH4/CH5 = P5 legs); CH7 = HVAIN2 (10k:1k) | not scanned (only used channels) | none; NaN | `mcp3564r_chN_v`: ADC-pin V; connector V | `DAQ_SDADC_VOLTAGES[2,3,5]` 10 Hz, latest 3-sample median, NaN after 300 ms | interleave | ≤ 400 ms |
 | CH7 as excitation | +9V6A_LC via P4/4, when wired (`DAQ_EXCITATION_ADC_CHANNEL=7`) | slot, gain 1 | 10/s | `excitation_v`: connector V | `DAQ_INPUT_HEALTH` word 13 (noise/drift), 14 (mV min/now) | 1 Hz report | ≤ 1 s |
 | TEMP | MCP3564R die sensor | slot, MCLK/4, OSR 64 | 100/s FILL; none in LAUNCH | per raw row (`adc_temperature_c/_code`, on change); `mcp3564r_temp_c` scalar 10 Hz | `DAQ_ADC_TEMPERATURE` 10 Hz offered | interleave | ≤ 2 s fresh (60 s in LAUNCH) |
 | VMAIN, IMON | ADC1 PB2/PB1 (VMON divider, LM74202) | STM32 ADC1, 391.5-cycle sample | 10/s; 250/s in launch window (+0.5 s pre-roll) | `input_voltage_v`, `input_current_a` raw records (ms time) | `DAQ_POWER_MONITOR` 10 Hz offered | interleave | ≤ 300 ms |
@@ -521,7 +544,7 @@ Version 2 had 18 words and added:
 
 **Format block.** Every file and part starts with the column header and then
 the SEDS-SD format block (`Core/Inc/sd_format.h`):
-`# seds-sd,format=daq,version=4,board=DAQ,firmware=<rev>,tick_hz=1000,schema=bc9e710a`,
+`# seds-sd,format=daq,version=5,board=DAQ,firmware=<rev>,tick_hz=1000,schema=7ac614e3`,
 the `# seds-sd-columns` line, and `# seds-sd-records` lines declaring every
 label with its columns, units and tick rate (MCP3564R records `@1000000`).
 The GS picks the parser by format and version and checks the schema hash; the

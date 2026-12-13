@@ -17,7 +17,10 @@
  *   en12v_low    the +12VA enable readback stays low;
  *   absent_until=MS  no device answers (MISO high: every byte 0xFF) until MS;
  *                the "thread" retries bring-up with daq_acq_init.h's backoff;
- *   trace        print "C <scan> <config1> <config2>" at each START. */
+ *   trace        print "C <scan> <config1> <config2>" at each START.
+ *   kg1000=1     select the P5 differential KG1000 input from the start
+ *   kg1000_at=MS select it at MS milliseconds (AMP1 before)
+ *   volts        print "V <channel> <code> <nanovolts>" for every sample */
 #include "main.h"
 #include "mcp3564r.h"
 #include "daq_acq_init.h"
@@ -44,7 +47,8 @@ static uint8_t conv_list[16];
 static uint64_t conv_end;
 static double slow = 1.0;
 static unsigned drop_every, conversions;
-static int artefact, trace, en12v_low;
+static int artefact, trace, en12v_low, volts, kg1000_input;
+static uint64_t kg1000_at_us = UINT64_MAX;
 static unsigned bad_status_at, stall_at, spurious_every, reads, dmas, blocking_spi;
 static uint64_t absent_until_us;
 static uint8_t last_scan_cfg2, last_scan_cfg1, prev_scan_cfg2, prev_scan_cfg1;
@@ -211,6 +215,9 @@ int main(int argc, char **argv)
       if (!strcmp(opt, "artefact")) artefact = 1;
       else if (!strcmp(opt, "trace")) trace = 1;
       else if (!strcmp(opt, "en12v_low")) en12v_low = 1;
+      else if (!strcmp(opt, "volts")) volts = 1;
+      else if (!strncmp(opt, "kg1000=", 7)) kg1000_input = atoi(opt + 7);
+      else if (!strncmp(opt, "kg1000_at=", 10)) kg1000_at_us = (uint64_t)atoll(opt + 10) * 1000U;
       else if (!strncmp(opt, "badstatus=", 10)) bad_status_at = (unsigned)atoi(opt + 10);
       else if (!strncmp(opt, "stall=", 6)) stall_at = (unsigned)atoi(opt + 6);
       else if (!strncmp(opt, "spurious=", 9)) spurious_every = (unsigned)atoi(opt + 9);
@@ -221,6 +228,7 @@ int main(int argc, char **argv)
   now_us = 5000;
   sync_timers();
   mcp3564r_request_kg50_input(kg50);
+  mcp3564r_request_kg1000_input((uint8_t)kg1000_input);
   /* Bring-up as the acquisition thread does it (daq_acq_init.h): retried
    * with backoff while the device does not answer. */
   daq_acq_init_t init;
@@ -271,6 +279,7 @@ int main(int argc, char **argv)
       next_thread += 2000U;
       const int launch = now_us >= launch_from && now_us < launch_until;
       mcp3564r_request_profile(launch ? DAQ_ACQ_PROFILE_LAUNCH : DAQ_ACQ_PROFILE_FILL);
+      if (now_us >= kg1000_at_us) mcp3564r_request_kg1000_input(1U);
       (void)mcp3564r_start_dma();
       timer_irq_if_pending();
       while (mcp3564r_pending_samples()) {
@@ -278,6 +287,7 @@ int main(int argc, char **argv)
         mcp3564r_get_sample(&s);
         if (!s.sample_valid) continue;
         printf("S %u %" PRIu64 " %u %u %u %d\n", s.channel, s.sample_us, s.frame, s.profile, s.slot, s.code);
+        if (volts) printf("V %u %d %lld\n", s.channel, s.code, (long long)llround((double)s.voltage_v * 1e9));
       }
     }
   }

@@ -47,9 +47,12 @@ static inline int8_t daq_adc_over_range(int32_t code)
 #define DAQ_OVR_BIT_P6 9U
 #define DAQ_OVR_CHANNELS 10U
 
+/* The P5 KG1000 input (scan channel 10) shares bit 0, the KG1000 bit: CH0
+ * (AMP1) is never converted while P5 is selected; DAQ_INPUT_HEALTH word 0
+ * bit 10 says which input the bit describes. */
 static inline int daq_ovr_bit(unsigned channel)
 {
-  return channel < 8U ? (int)channel : channel == 9U ? (int)DAQ_OVR_BIT_P6 : -1;
+  return channel < 8U ? (int)channel : channel == 9U ? (int)DAQ_OVR_BIT_P6 : channel == 10U ? 0 : -1;
 }
 
 /* Over-range conversions of one channel within one acquisition window. */

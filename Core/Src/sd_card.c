@@ -286,6 +286,7 @@ typedef struct {
   uint64_t key, created_ms; /* created_ms: daq_log_monotonic_ms at creation */
   daq_calibration_t calibration;
   float mcp_vref_v; /* reference in the file's latest # calibration line */
+  uint8_t kg1000_input; /* KG1000 input named in that line (DAQ_ACQ_KG1000_*) */
   uint8_t open, retry_active, reserve_disabled;
 } sd_log_t;
 static sd_log_t g_sd_regular_log, g_sd_launch_log;
@@ -999,7 +1000,10 @@ static UINT sd_close_file(sd_log_t *log)
 
 /* mcp_vref_v is the MCP3564R reference every MCP3564R volt in the file was
  * converted with (volts = raw_adc_code x mcp_vref_v / 2^23, / 16 for
- * kg50_p6_v); files without it used the nominal 2.4 V.
+ * kg50_p6_v, / 4 for kg1000_p5_v); files without it used the nominal 2.4 V.
+ * kg1000_input names the KG1000 input of the records that follow (amp1:
+ * kg1000_v; p5_differential: kg1000_p5_v, input volts at kg1000_p5_gain);
+ * kg1000_calibration_source says the kg1000_* coefficients are AMP1's.
  * loadcell_input=adc_volts marks files whose KG1000/KG50 values, slopes (kg/V),
  * kg50_x0 and *_raw_per_c (V/C) use ADC-pin volts. Older files lack it and
  * use the legacy raw scale (volts = raw * 16000/921). loadcell_boxcar_ms is
@@ -1021,13 +1025,13 @@ static int sd_format_calibration_line(char *line, size_t size, const daq_calibra
   sd_format_float(coefficients[16], calibration->filter_tau_ms[1]);
   const int len = snprintf(
       line, size,
-      "# calibration,kg1000_slope=%s,kg1000_intercept=%s,iadc_slope=%s,iadc_intercept=%s,kg50_c0=%s,kg50_c1=%s,kg50_c2=%s,kg50_c3=%s,kg50_c4=%s,kg50_x0=%s,kg50_tare=%s,kg1000_temp_ref=%s,kg1000_raw_per_c=%s,kg50_temp_ref=%s,kg50_raw_per_c=%s,kg1000_filter_tau_ms=%s,kg50_filter_tau_ms=%s,mcp_vref_v=%s,loadcell_input=adc_volts,loadcell_report=median_bin,kg1000_median=%u,kg1000_bin_us=%u,kg50_median=%u,kg50_bin_us=%u,adc_uptime_hz=1000000,kg1000_calibration_source=amp1\r\n",
+      "# calibration,kg1000_slope=%s,kg1000_intercept=%s,iadc_slope=%s,iadc_intercept=%s,kg50_c0=%s,kg50_c1=%s,kg50_c2=%s,kg50_c3=%s,kg50_c4=%s,kg50_x0=%s,kg50_tare=%s,kg1000_temp_ref=%s,kg1000_raw_per_c=%s,kg50_temp_ref=%s,kg50_raw_per_c=%s,kg1000_filter_tau_ms=%s,kg50_filter_tau_ms=%s,mcp_vref_v=%s,loadcell_input=adc_volts,loadcell_report=median_bin,kg1000_median=%u,kg1000_bin_us=%u,kg50_median=%u,kg50_bin_us=%u,adc_uptime_hz=1000000,kg1000_calibration_source=amp1,kg1000_input=%s,kg1000_p5_gain=4\r\n",
       coefficients[0], coefficients[1], coefficients[2], coefficients[3],
       coefficients[4], coefficients[5], coefficients[6], coefficients[7],
       coefficients[8], coefficients[9], coefficients[10],
       coefficients[11], coefficients[12], coefficients[13], coefficients[14], coefficients[15], coefficients[16],
       coefficients[17], (unsigned)DAQ_FAST_MEDIAN, (unsigned)DAQ_FAST_REPORT_US, (unsigned)DAQ_KG50_MEDIAN,
-      (unsigned)DAQ_KG50_REPORT_US);
+      (unsigned)DAQ_KG50_REPORT_US, mcp3564r_kg1000_input_active() == 1U ? "p5_differential" : "amp1");
   return len > 0 && (size_t)len < size ? len : -1;
 }
 
@@ -1082,6 +1086,7 @@ static UINT sd_open_log(sd_log_t *log, uint64_t key, const daq_calibration_t *ca
   }
   log->open = 1U; log->key = key; log->calibration = *calibration; log->created_ms = created;
   log->mcp_vref_v = mcp3564r_vref_v();
+  log->kg1000_input = (uint8_t)mcp3564r_kg1000_input_active();
   return FX_SUCCESS;
 }
 
@@ -1149,13 +1154,16 @@ static UINT sd_log_write(sd_log_t *log, const void *data, size_t len)
 static UINT sd_log_note_calibration(sd_log_t *log, const daq_calibration_t *calibration)
 {
   const float vref = mcp3564r_vref_v();
-  if (memcmp(&log->calibration, calibration, sizeof(*calibration)) == 0 && log->mcp_vref_v == vref) return FX_SUCCESS;
+  /* A KG1000 input switch starts a new line too, naming the new input. */
+  const uint8_t kg1000_input = (uint8_t)mcp3564r_kg1000_input_active();
+  if (memcmp(&log->calibration, calibration, sizeof(*calibration)) == 0 && log->mcp_vref_v == vref &&
+      log->kg1000_input == kg1000_input) return FX_SUCCESS;
   char line[768];
   const int len = sd_format_calibration_line(line, sizeof(line), calibration);
   if (len <= 0) return FX_IO_ERROR;
   if (len > (int)sizeof(log->buffer)) return FX_IO_ERROR;
   const UINT status = sd_log_write(log, line, (size_t)len);
-  if (status == FX_SUCCESS) { log->calibration = *calibration; log->mcp_vref_v = vref; }
+  if (status == FX_SUCCESS) { log->calibration = *calibration; log->mcp_vref_v = vref; log->kg1000_input = kg1000_input; }
   return status;
 }
 
@@ -2155,6 +2163,7 @@ void sd_card_writer_thread_entry(ULONG initial_input)
               "kg1000_v", "kg50_v", "mcp3564r_ch2_v", "mcp3564r_ch3_v",
               "mcp3564r_ch4_v", "mcp3564r_ch5_v", "mcp3564r_ch6_v", "mcp3564r_ch7_v"
           }[sample->channel] : sample->channel == 9U ? "kg50_p6_v" :
+              sample->channel == SD_RAW_CHANNEL_KG1000_P5 ? "kg1000_p5_v" :
               sample->channel == SD_RAW_CHANNEL_INPUT_VOLTAGE ? "input_voltage_v" :
               sample->channel == SD_RAW_CHANNEL_INPUT_CURRENT ? "input_current_a" :
               sample->channel == SD_RAW_CHANNEL_VDDA ? "vdda_v" : "invalid_adc_channel";
@@ -2313,6 +2322,7 @@ static sd_card_status_t sd_enqueue_line(sd_line_slot_t *slot, uint64_t capture_u
 static uint8_t sd_raw_is_essential(const sd_raw_adc_record_t *sample)
 {
   return sample->channel == 0U || sample->channel == 1U || sample->channel == 9U ||
+      sample->channel == SD_RAW_CHANNEL_KG1000_P5 ||
       sample->channel == SD_RAW_CHANNEL_INPUT_VOLTAGE || sample->channel == SD_RAW_CHANNEL_INPUT_CURRENT ||
       sample->channel == SD_RAW_CHANNEL_VDDA || daq_chamber_is_channel(sample->channel);
 }

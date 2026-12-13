@@ -303,7 +303,7 @@ static int verify_log(uint64_t *rows, uint64_t *raw_rows, uint64_t *bad)
 {
   FX_FILE file; ULONG got;
   if (fx_file_open(&g_sd_media, &file, g_sd_regular_log.name, FX_OPEN_FOR_READ) != FX_SUCCESS) return -1;
-  static char chunk[65536]; char line[512]; size_t used = 0U; uint64_t expect = 1U;
+  static char chunk[65536]; char line[1024]; size_t used = 0U; uint64_t expect = 1U;
   *rows = *raw_rows = *bad = 0U;
   uint8_t header = 1U;
   /* The SEDS-SD format block follows the column header byte for byte. */

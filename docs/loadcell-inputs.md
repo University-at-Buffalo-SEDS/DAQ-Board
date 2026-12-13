@@ -63,6 +63,22 @@ holds the operator's selection and the calibration bound to that input.
 GroundStation learns the input in use from the report stream, `KG50` for AMP2
 and tagged `DAQ_KG50_SELECTED` for P6, and re-sends its selection while they differ.
 
+## Selecting the 1000 kg input
+
+AMP1 is defective. GroundStation's `kg1000_input` setting ("1000 kg input":
+AMP1 or P5 differential) is sent as the read-only `DAQ_KG1000_INPUT`
+variable, exactly like the 50 kg input: 0 reads AMP1/P7 on CH0, 1 reads the
+bridge on P5 (pin 1 +VREF_BUF excitation, pins 2/5 ground, pin 3 S+, pin 4
+S-, pin 6 open) as the MCP3564R differential channel CH4-CH5 at x4. The DAQ
+keeps a flash copy and GroundStation's value overrides it when it arrives.
+GroundStation learns the input in use from the report stream,
+`DAQ_LOADCELL_CHAMBER` for AMP1 and tagged `DAQ_KG1000_SELECTED` for P5, and
+keeps one KG1000 calibration profile per input: switching asks for a new zero
+and span on that input, and an AMP1 calibration never applies to P5. The
+on-board `kg1000_slope`/`kg1000_intercept` stay AMP1's; P5 records keep input
+volts. While P5 is selected the `kg1000_window_*` diagnostic rows describe
+P5 input volts. Details: [analog-inputs.md](analog-inputs.md#selectable-p5-1000-kg-input).
+
 ## Connector wiring
 
 P7 and P8 share this pinout. Use the connector's physical pin numbers and the

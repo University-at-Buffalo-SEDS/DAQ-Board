@@ -8,7 +8,8 @@
 /* Schematic sheets 1, 9, 10: P7 -> AMP1 -> CH0; P8 -> AMP2 -> CH1.
  * Both inputs are amplified, ground-referenced outputs. CONFIG0 selects the
  * internal 2.4 V reference, also used for bridge excitation and amplifier bias.
- * CONFIG2 GAIN[2:0]=001 is unity gain, not 16x; P6 (CH2-CH3) uses x16.
+ * CONFIG2 GAIN[2:0]=001 is unity gain, not 16x; P6 (CH2-CH3) uses x16; the
+ * P5 KG1000 input (CH4-CH5) uses x4 together with the chamber in scan A.
  * Scan contents, filters and timing: daq_acq_schedule.h. */
 #define MCP3564R_P6_GAIN DAQ_ACQ_P6_GAIN
 #define MCP3564R_NOMINAL_VREF_V 2.4f
@@ -27,6 +28,10 @@
  * definition (host tests included); daq_calibration.c owns the writes. */
 __attribute__((weak)) volatile float g_mcp3564r_vref_v = MCP3564R_NOMINAL_VREF_V;
 static inline float mcp3564r_vref_v(void) { return g_mcp3564r_vref_v; }
+/* The KG1000 input of the frames being converted (DAQ_ACQ_KG1000_*), written
+ * by the frame engine; SD metadata names it. Weak like the reference. */
+__attribute__((weak)) volatile uint8_t g_mcp3564r_kg1000_input_active = DAQ_ACQ_KG1000_AMP1;
+static inline unsigned mcp3564r_kg1000_input_active(void) { return g_mcp3564r_kg1000_input_active; }
 
 #if ((DAQ_ACQ_CONFIG2_GAIN1 >> 3U) & 7U) != 1U
 #error "Update ADC voltage conversion when changing the board PGA gain"

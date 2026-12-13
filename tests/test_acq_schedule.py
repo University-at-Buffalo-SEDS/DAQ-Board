@@ -27,7 +27,7 @@ int main(void) {
          (unsigned)DAQ_ACQ_SLOT_END_US(DAQ_ACQ_FILL_SLOT_US, DAQ_ACQ_FILL_SLOW_MAX_US),
          (unsigned)DAQ_ACQ_SLOT_END_US(DAQ_ACQ_LAUNCH_SLOT_US, DAQ_ACQ_LAUNCH_SLOW_US));
   for (unsigned profile = 0; profile < 2; ++profile) {
-    const daq_acq_scan_t a = daq_acq_fast_scan(profile);
+    const daq_acq_scan_t a = daq_acq_fast_scan(profile, DAQ_ACQ_KG1000_AMP1);
     assert(a.scan == (1U | DAQ_CHAMBER_SCAN_MASK) && a.config2 == DAQ_ACQ_CONFIG2_GAIN1 && a.channels == 2);
     assert(((a.config1 >> 2) & 15) == (profile ? 3 : 2) && (a.config1 >> 6) == 0);
     for (unsigned kg50 = 0; kg50 < 2; ++kg50) {
@@ -35,13 +35,12 @@ int main(void) {
       uint8_t items[DAQ_ACQ_AUX_ROTATION];
       const unsigned n = daq_acq_aux_items(profile, kg50, items);
       assert(n == 10);
-      for (unsigned i = 0; i < n; ++i) {
-        assert(!daq_chamber_is_channel(items[i]));
-        assert(!(kg50 == 0 && items[i] == 1));
-        assert(items[i] != DAQ_ACQ_ITEM_TEMPERATURE && items[i] >= 1 && items[i] <= 7);
-      }
+      /* Only used channels: the selected KG50 input, and P6's legs while P6
+       * is that input; never a spare or the unselected input. */
+      for (unsigned i = 0; i < n; ++i)
+        assert(kg50 ? (items[i] == 2 || items[i] == 3 || items[i] == DAQ_ACQ_ITEM_P6) : items[i] == 1);
       /* P6 legs open each half of the rotation, back to back. */
-      assert(items[0] == 2 && items[1] == 3 && items[5] == 2 && items[6] == 3);
+      if (kg50) assert(items[0] == 2 && items[1] == 3 && items[5] == 2 && items[6] == 3);
       for (uint32_t frame = 0; frame < 100000; ++frame) {
         const uint8_t item = daq_acq_slot_item(profile, kg50, frame);
         const daq_acq_scan_t b = daq_acq_slot_scan(profile, item);
@@ -51,14 +50,11 @@ int main(void) {
         if (frame % 10 != 9) { assert(item == (kg50 ? DAQ_ACQ_ITEM_P6 : 1)); continue; }
         assert(item == items[(frame / 10) % 10]);
       }
-      /* Every auxiliary channel at least every 100 ms (10 per second of frames). */
-      for (unsigned channel = 1; channel <= 7; ++channel) {
-        if (channel == 1 && !kg50) continue; /* CH1 is then the KG50 item itself */
-        if (daq_chamber_is_channel(channel)) { assert(counts[channel] == 0); continue; }
-        assert(counts[channel] >= 1000);
-      }
-      assert(counts[2] == 2000 && counts[3] == 2000);
-      assert(counts[kg50 ? DAQ_ACQ_ITEM_P6 : 1] == (profile ? 90000 : 80000));
+      /* Spare inputs are never converted. */
+      for (unsigned channel = 4; channel <= 7; ++channel) assert(counts[channel] == 0);
+      assert(counts[kg50 ? 1 : DAQ_ACQ_ITEM_P6] == 0);
+      assert(counts[2] == (kg50 ? 2000U : 0U) && counts[3] == (kg50 ? 2000U : 0U));
+      assert(counts[kg50 ? DAQ_ACQ_ITEM_P6 : 1] == (profile ? (kg50 ? 96000U : 100000U) : (kg50 ? 86000U : 90000U)));
       assert(counts[DAQ_ACQ_ITEM_TEMPERATURE] == (profile ? 0 : 10000));
     }
   }
@@ -142,18 +138,18 @@ class FrameEngineTests(unittest.TestCase):
     def test_slot_rotation_and_kg50_density(self):
         samples, diag = sim.run(seconds=2.0, kg50=1)
         slot = collections.Counter(s[0] for s in samples if s[4] == 1)
-        self.assertGreaterEqual(slot[9], 1590)      # P6 KG50 in 8 of 10 FILL frames
+        self.assertGreaterEqual(slot[9], 1710)      # P6 KG50: 86 of 100 FILL frames
         aux = {c: n for c, n in slot.items() if c != 9}
-        self.assertEqual(set(aux), {1, 2, 3, 4, 5, 7})  # TEMP is consumed inside the driver
-        # 10-slot rotation every 100 ms: legs and CH1/CH4 twice, CH5/CH7 once.
-        self.assertEqual({c: round(n / 10) for c, n in aux.items()}, {2: 4, 3: 4, 1: 4, 4: 4, 5: 2, 7: 2})
+        self.assertEqual(set(aux), {2, 3})  # only P6's legs; TEMP is consumed inside the driver
+        # Legs open each half of the 100 ms rotation: 20/s each.
+        self.assertEqual({c: round(n / 10) for c, n in aux.items()}, {2: 4, 3: 4})
         p6 = [s[1] for s in samples if s[0] == 9]
         steps = collections.Counter(b - a for a, b in zip(p6, p6[1:]))
-        self.assertEqual(set(steps), {1000, 3000})  # temperature and aux frames in each 10 ms
+        self.assertEqual(set(steps), {1000, 2000, 3000})  # temperature frame; plus a leg frame
         samples, diag = sim.run(seconds=1.0, kg50=0)
         slot = collections.Counter(s[0] for s in samples if s[4] == 1)
-        self.assertNotIn(9, slot)
-        self.assertGreaterEqual(slot[1], 795)  # AMP2 KG50 in 8 of 10 FILL frames
+        self.assertEqual(set(slot), {1})       # AMP2 only: no P6, legs or spares
+        self.assertGreaterEqual(slot[1], 895)  # AMP2 KG50 in 9 of 10 FILL frames
 
     def test_slow_conversions_drop_slots_never_fast_samples(self):
         # Conversions 12 % slower than modelled: LAUNCH slots no longer fit and
@@ -230,8 +226,10 @@ class FrameEngineTests(unittest.TestCase):
         self.assertEqual(seen[0x41], {(0x08, 0xCF)})       # FILL: OSR128, gain 1
         self.assertEqual(seen[1 << 9], {(0x0C, 0xEF)})     # P6: OSR256, gain 16
         self.assertEqual(seen[1 << 12], {(0x84, 0xCF)})    # TEMP: MCLK/4, OSR64
-        for channel in (1, 2, 3, 4, 5, 7):
+        for channel in (2, 3):  # P6's legs, unity gain
             self.assertEqual(seen[1 << channel], {(0x0C, 0xCF)})
+        for channel in (1, 4, 5, 7):  # unselected AMP2 and spares: never scanned
+            self.assertNotIn(1 << channel, seen)
         _, diag = sim.run(seconds=0.2, waveform='trace', kg50=1, launch=(0, 1000))
         launch = {(scan, c1, c2) for scan, c1, c2 in diag['configs'][10:]}
         self.assertIn((0x41, 0x0C, 0xCF), launch)          # LAUNCH: fast pair OSR256

@@ -36,6 +36,7 @@ static void __set_PRIMASK(uint32_t v) { primask = v; }
 #define SD_RAW_CHANNEL_INPUT_VOLTAGE 10U
 #define SD_RAW_CHANNEL_INPUT_CURRENT 11U
 #define SD_RAW_CHANNEL_VDDA 12U
+#define SD_RAW_CHANNEL_KG1000_P5 13U
 typedef struct { uint32_t monotonic_ms; float input_voltage_v, input_current_a, pin_v[2]; int32_t code[2];
                  float vdda_v; int32_t vrefint_code; } daq_supply_sample_t;
 static unsigned g_daq_nonzero_raw_sample_count, g_daq_raw_samples_drained_count;

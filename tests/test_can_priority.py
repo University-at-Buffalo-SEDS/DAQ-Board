@@ -28,6 +28,7 @@ typedef int HAL_StatusTypeDef;
 #define SEDS_DT_HEARTBEAT 120
 #define SEDS_DT_KG1000 118
 #define SEDS_DT_DAQ_LOADCELL_CHAMBER 141
+#define SEDS_DT_DAQ_KG1000_SELECTED 4242
 #define LED1_GPIO_Port 0
 #define LED1_Pin 0
 static uint32_t g_daq_loadcell_wire_tx_count, g_daq_loadcell_wire_fail_count;

@@ -47,7 +47,9 @@ SedsResult daq_calibration_poll(SedsRouter *router);
 /* Flags: bits 0..4 loadcell, KG50, thermal, filter, input came from a station
  * this boot; 5 calibration restored from flash; 6 not yet durable; 7 input
  * restored from flash; bit 8 the applied 50 kg input; 9 the MCP3564R
- * reference came from the station this boot; 10 it was restored from flash. */
+ * reference came from the station this boot; 10 it was restored from flash;
+ * bit 11 the applied 1000 kg input (0 AMP1, 1 P5 differential); 12 it came
+ * from the station this boot; 13 it was restored from flash. */
 uint32_t daq_calibration_identity(uint32_t *flags);
 /* KG50 input (0: AMP2/P8 on CH1, 1: P6 differential on CH9) from the
  * ST-Link bench: applied and persisted exactly like the station's

@@ -27,6 +27,7 @@ volatile uint32_t g_telemetry_discovery_seen=1, g_reliable_refusal_count;
 extern volatile uint32_t g_daq_calibration_restores, g_daq_calibration_migrations, g_daq_calibration_errors;
 uint32_t HAL_GetTick(void){return 0;}
 void mcp3564r_request_kg50_input(uint8_t input){(void)input;}
+void mcp3564r_request_kg1000_input(uint8_t input){(void)input;}
 void sd_card_set_calibration(const daq_calibration_t *c){(void)c;}
 static unsigned char flash[256]; static size_t flash_len; static unsigned writes;
 int persistent_store_init(void){return 0;}
@@ -188,7 +189,8 @@ class LoadcellVoltsTests(unittest.TestCase):
         line = re.search(r'"# calibration,[^"]*"', sd).group(0)
         self.assertTrue(line.startswith('"# calibration,kg1000_slope='))
         self.assertTrue(line.endswith(',loadcell_input=adc_volts,loadcell_report=median_bin,kg1000_median=%u,'
-                                      'kg1000_bin_us=%u,kg50_median=%u,kg50_bin_us=%u,adc_uptime_hz=1000000\\r\\n"'), line)
+                                      'kg1000_bin_us=%u,kg50_median=%u,kg50_bin_us=%u,adc_uptime_hz=1000000,'
+                                      'kg1000_calibration_source=amp1,kg1000_input=%s,kg1000_p5_gain=4\\r\\n"'), line)
 
 
 if __name__ == "__main__":

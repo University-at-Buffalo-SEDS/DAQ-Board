@@ -49,6 +49,10 @@
  * DAQ_P6_FULL_SCALE_V). The healthy KG50 range is about 0.0037-0.0043 V. */
 #define DAQ_FAULT_P6_FULL_SCALE_V (DAQ_FAULT_ADC_FULL_SCALE_V / 16.0f)
 #define DAQ_FAULT_P6_FULL_SCALE_CLEAR_V 0.14f
+/* P5 KG1000 differential input at x4 (daq_acq_schedule.h DAQ_ACQ_P5_GAIN):
+ * full scale VREF/4. The 1000 kg cell gives about 4.6 mV at 1000 kg. */
+#define DAQ_FAULT_P5_FULL_SCALE_V (DAQ_FAULT_ADC_FULL_SCALE_V / 4.0f)
+#define DAQ_FAULT_P5_FULL_SCALE_CLEAR_V 0.575f
 /* Each 2 ms acquisition window is one observation. 20 ms of clipping
  * activates the fault; the KG1000 rail runs in the test fire lasted
  * 0.1-9 s. Clear after 500 ms back in range. */

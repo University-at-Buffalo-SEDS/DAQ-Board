@@ -367,7 +367,8 @@ static SedsResult tx_send_with_priority(const uint8_t *bytes, size_t len,
   if (priority == 254U) can_tx_queue_watch_next();
   if (can_bus_send_large(bytes, len, can_id) == HAL_OK) {
     if (sim_probe_packed_data_type(bytes, len) == (uint32_t)SEDS_DT_KG1000 ||
-        sim_probe_packed_data_type(bytes, len) == (uint32_t)SEDS_DT_DAQ_LOADCELL_CHAMBER)
+        sim_probe_packed_data_type(bytes, len) == (uint32_t)SEDS_DT_DAQ_LOADCELL_CHAMBER ||
+        sim_probe_packed_data_type(bytes, len) == (uint32_t)SEDS_DT_DAQ_KG1000_SELECTED)
       g_daq_loadcell_wire_tx_count++;
     /* LED1 is the CAN egress activity indicator.  Toggle only after the
      * complete SEDSNet packet has been accepted by the hardware transport. */
@@ -376,7 +377,8 @@ static SedsResult tx_send_with_priority(const uint8_t *bytes, size_t len,
     return SEDS_OK;
   }
   if (sim_probe_packed_data_type(bytes, len) == (uint32_t)SEDS_DT_KG1000 ||
-      sim_probe_packed_data_type(bytes, len) == (uint32_t)SEDS_DT_DAQ_LOADCELL_CHAMBER)
+      sim_probe_packed_data_type(bytes, len) == (uint32_t)SEDS_DT_DAQ_LOADCELL_CHAMBER ||
+        sim_probe_packed_data_type(bytes, len) == (uint32_t)SEDS_DT_DAQ_KG1000_SELECTED)
     g_daq_loadcell_wire_fail_count++;
   return SEDS_IO;
 }
@@ -921,6 +923,9 @@ static SedsResult init_telemetry_router_locked(void) {
                                        g_can_side_id, true);
   if (result == SEDS_OK)
     result = seds_router_set_typed_route(r, -1, (uint32_t)SEDS_DT_DAQ_KG50_SELECTED,
+                                       g_can_side_id, true);
+  if (result == SEDS_OK)
+    result = seds_router_set_typed_route(r, -1, (uint32_t)SEDS_DT_DAQ_KG1000_SELECTED,
                                        g_can_side_id, true);
   if (result == SEDS_OK)
     result = seds_router_set_typed_route(r, -1, (uint32_t)SEDS_DT_DAQ_ADC_TEMPERATURE,

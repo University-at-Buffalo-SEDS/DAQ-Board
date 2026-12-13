@@ -31,6 +31,7 @@ typedef struct { float kg1000_slope, kg1000_intercept, iadc_slope, iadc_intercep
 #define SEDS_DT_DAQ_FILTER_CALIBRATION 142
 #define SEDS_DT_DAQ_KG50_INPUT 147
 #define SEDS_DT_DAQ_MCP_REFERENCE 148
+#define SEDS_DT_DAQ_KG1000_INPUT 149
 #define MCP3564R_NOMINAL_VREF_V 2.4f
 #define MCP3564R_VREF_MIN_V 1.9f
 #define MCP3564R_VREF_MAX_V 2.6f
@@ -40,13 +41,14 @@ static volatile float g_mcp3564r_vref_v = 2.4f;
 static float mcp3564r_vref_v(void) { return g_mcp3564r_vref_v; }
 static unsigned requested_input;
 static void mcp3564r_request_kg50_input(uint8_t input) { requested_input=input; }
+static void mcp3564r_request_kg1000_input(uint8_t input) { (void)input; }
 #define SEDS_OK 0
 #define SEDS_BAD_ARG 1
 #define SEDS_HANDLER_ERROR 2
 #define LAUNCHCORE_PERSIST_OK 0
 #define LAUNCHCORE_PERSIST_NOT_FOUND 1
 volatile uint32_t g_telemetry_discovery_seen=1, g_reliable_refusal_count;
-static unsigned ticks, fail_persist, requests[12], rotations, invalidations;
+static unsigned ticks, fail_persist, requests[13], rotations, invalidations;
 static int seds_router_invalidate_network_variable_cache(SedsRouter *r,unsigned ty,bool *out){(void)r;(void)ty;assert(!out);++invalidations;return 0;}
 static unsigned char persisted[sizeof(daq_calibration_t) + 4];
 static size_t persisted_len;
@@ -58,7 +60,7 @@ static uint32_t HAL_GetTick(void) { return ticks; }
 static unsigned persistent_store_init(void) { return 0; }
 static unsigned char persisted_input; static size_t persisted_input_len; static unsigned input_writes;
 static unsigned persistent_store_get(unsigned key, void *value, size_t *size) {
-  if (key==0x44415652u) return LAUNCHCORE_PERSIST_NOT_FOUND;
+  if (key==0x44415652u || key==0x4441494Bu) return LAUNCHCORE_PERSIST_NOT_FOUND;
   if (key==0x4441494Eu) {
     if (!persisted_input_len) return LAUNCHCORE_PERSIST_NOT_FOUND;
     memcpy(value,&persisted_input,1); *size=persisted_input_len; return 0;
@@ -69,20 +71,21 @@ static unsigned persistent_store_get(unsigned key, void *value, size_t *size) {
 }
 static unsigned persistent_store_set(unsigned key, const void *value, size_t size) {
   if(fail_persist) return 2;
+  if (key==0x4441494Bu) return 0;
   if (key==0x4441494Eu) { assert(size==1); memcpy(&persisted_input,value,1); persisted_input_len=1; input_writes++; return 0; }
   assert(size <= sizeof(persisted));
   memcpy(persisted,value,size); persisted_len=size; return 0;
 }
 static void sd_card_set_calibration(const daq_calibration_t *c) { sd_calibration=*c; rotations++; }
 static unsigned seds_router_enable_network_variable(SedsRouter *r,unsigned ty,bool read,bool write) {
-  assert(r && ty>=137 && ty<=148 && read && !write); return 0;
+  assert(r && ty>=137 && ty<=149 && read && !write); return 0;
 }
 static unsigned seds_router_on_network_variable_update(SedsRouter *r,unsigned ty,
     SedsResult (*cb)(const SedsPacketView *, void *),void *user) {
-  assert(r && user==r && ty>=137 && ty<=148 && cb); return 0;
+  assert(r && user==r && ty>=137 && ty<=149 && cb); return 0;
 }
 static unsigned seds_router_request_managed_variable(SedsRouter *r,unsigned ty) {
-  assert(r && ty>=137 && ty<=148); requests[ty-137]++; return 0;
+  assert(r && ty>=137 && ty<=149); requests[ty-137]++; return 0;
 }
 static daq_calibration_t daq_calibration_current(void);
 void daq_calibration_scale_input(daq_calibration_t *calibration, double k);

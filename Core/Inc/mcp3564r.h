@@ -12,7 +12,8 @@ extern "C" {
 
 typedef struct
 {
-  uint8_t channel; /* 0: KG1000, 1: KG50 AMP2, 2..7: auxiliary; 9: P6 differential at x16. */
+  uint8_t channel; /* 0: KG1000 AMP1, 1: KG50 AMP2, 2..7: auxiliary; 9: P6 differential at x16;
+                    * 10: KG1000 P5 differential CH4-CH5 at x4. */
   uint8_t sample_valid;
   uint8_t dma_busy;
   uint8_t queued_samples;
@@ -89,6 +90,11 @@ extern volatile uint32_t g_mcp3564r_dma_timeout_count;
  * next frame. */
 void mcp3564r_request_kg50_input(uint8_t input);
 uint8_t mcp3564r_kg50_input(void);
+/* KG1000 input, DAQ_ACQ_KG1000_AMP1 (CH0) or DAQ_ACQ_KG1000_P5 (P5 pins 3/4,
+ * differential channel CH4-CH5, x4). Loaded with the next scan A
+ * configuration, so it applies from a frame boundary. */
+void mcp3564r_request_kg1000_input(uint8_t input);
+uint8_t mcp3564r_kg1000_input(void);
 /* DAQ_ACQ_PROFILE_FILL or DAQ_ACQ_PROFILE_LAUNCH, applied at the next frame. */
 void mcp3564r_request_profile(uint8_t profile);
 uint8_t mcp3564r_profile(void);

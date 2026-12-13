@@ -157,10 +157,10 @@ int main(void){const float values[]={-5,-0.015f,-0.0f,0,0.015f,0.0225f,2.5f,6};
 #include <float.h>
 #include <string.h>
 #define DAQ_REPORT_KG1000 1U
-typedef struct { float value; uint64_t captured_ms; uint8_t ready; } daq_bin_output_t;
+typedef struct { float value; uint64_t captured_ms; uint8_t ready, input; } daq_bin_output_t;
 typedef struct { daq_bin_output_t kg1000, kg50, chamber_v; } daq_loadcell_bins_t;
 typedef struct { uint64_t monotonic_ms, kg1000_ms, kg50_ms; float kg1000, kg50, temperature;
-                 float chamber[2]; uint8_t chamber_valid; uint32_t flags; uint8_t kg50_input; } daq_report_t;
+                 float chamber[2]; uint8_t chamber_valid; uint32_t flags; uint8_t kg50_input, kg1000_input; } daq_report_t;
 static daq_report_t offered[8]; static unsigned offers;
 static void daq_offer_live_report(const daq_report_t *r) { offered[offers++] = *r; }
 ''' + offer + r'''
@@ -171,7 +171,7 @@ static void cycle(daq_bin_output_t kg1000, daq_bin_output_t chamber_v) {
 ''' + actual + r'''
  (void)report;
 }
-static daq_bin_output_t bin(float v, uint64_t ms) { return (daq_bin_output_t){v, ms, 1}; }
+static daq_bin_output_t bin(float v, uint64_t ms) { return (daq_bin_output_t){v, ms, 1, 0}; }
 static const daq_bin_output_t none = {0};
 int main(void) {
  /* Matching bins in one cycle: one combined report, below-floor psi is 0. */

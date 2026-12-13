@@ -14,7 +14,7 @@ SEDS-SD format block (`Core/Inc/sd_format.h`), then the `# channel=`,
 
 ```
 timestamp_ms,monotonic_ms,sensor,...,record_sequence
-# seds-sd,format=daq,version=4,board=DAQ,firmware=<rev>,tick_hz=1000,schema=bc9e710a
+# seds-sd,format=daq,version=5,board=DAQ,firmware=<rev>,tick_hz=1000,schema=7ac614e3
 # seds-sd-columns,u64:ms,u64:ms,label,vec,vec,vec,vec,clock,f32:degC,i32:code,u64:tick,u32:Hz,u64:seq
 # seds-sd-records,kg1000_v:v=ovr:a=code:r=V:c=kg@1000000,...
 # seds-sd-records,...
@@ -45,6 +45,18 @@ compares it with the compiled `schema=` and the frozen table, and checks
 that every label the source writes is declared, so a layout change without a
 bump fails. The ground station refuses an unknown version and a damaged
 hash.
+
+**Version 5** (from version 4):
+
+- `kg1000_p5_v` (`v=ovr:a=code:r=V:c=V`, microseconds): the 1000 kg cell on
+  P5, MCP3564R differential CH4-CH5 at gain 4, written while P5 is the
+  KG1000 input. `raw_value` = `calibrated_value` = input volts
+  (`raw_adc_code x mcp_vref_v / 2^23 / 4`); the on-board AMP1 coefficients
+  never apply to it.
+- The `# calibration` line ends with `kg1000_input=amp1` or
+  `kg1000_input=p5_differential` and `kg1000_p5_gain=4`; a new line is
+  written when the input changes. `kg1000_calibration_source=amp1` still
+  says whose the `kg1000_*` coefficients are.
 
 **Version 4** (from version 3):
 
@@ -130,6 +142,7 @@ ADC records (empty `value`; `raw_adc_code`, `raw_value`, `calibrated_value`):
 | `kg1000_v` | MCP3564R CH0, P7 / AMP1 | ADC-pin V | on-board kg |
 | `kg50_v` | MCP3564R CH1, P8 / AMP2 | ADC-pin V | on-board kg |
 | `kg50_p6_v` | MCP3564R CH2-CH3 differential, P6 (gain 16) | input V | input V |
+| `kg1000_p5_v` | MCP3564R CH4-CH5 differential, P5 (gain 4), when selected | input V | input V |
 | `chamber_pressure_v` | chamber PT channel (CH6 or CH7) | connector V | psig |
 | `mcp3564r_ch2_v` .. `mcp3564r_ch7_v` | other MCP3564R inputs | ADC-pin V | connector V |
 | `excitation_v` | HVAIN2 (CH7) when `DAQ_EXCITATION_ADC_CHANNEL=7` (load-cell excitation wired to P4/4) | ADC-pin V | connector V |

@@ -36,7 +36,7 @@
 
 static inline int daq_stats_index(unsigned channel, unsigned kg50_channel)
 {
-  if (channel == 0U) return DAQ_STATS_KG1000;
+  if (channel == 0U || channel == 10U) return DAQ_STATS_KG1000; /* AMP1 or P5 */
   if (channel == kg50_channel) return DAQ_STATS_KG50;
   if (daq_chamber_is_channel(channel)) return DAQ_STATS_CHAMBER;
 #if DAQ_EXCITATION_ADC_CHANNEL >= 0

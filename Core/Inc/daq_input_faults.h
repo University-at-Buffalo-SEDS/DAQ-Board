@@ -7,7 +7,8 @@
  * DAQ_INPUT_HEALTH, 28 little-endian UInt32 words (version 3; version 2 sent
  * words 0-17 and version 1 words 0-9, with the same meaning):
  *   0  version (bits 0-7) | KG50 input is P6 (bit 8) | chamber reading
- *      seen (bit 9)
+ *      seen (bit 9) | KG1000 input is P5 (bit 10: the KG1000 rail faults,
+ *      statistics and over-range bit 0 then describe P5 input volts)
  *   1  active fault mask (bits 0-15) | latched mask (bits 16-31): any fault
  *      seen, even for one sample, since the previous report
  *   2-5 episode counters since boot, u16 each, saturating: fault 2n in the
@@ -86,7 +87,7 @@ typedef struct {
   uint16_t vdda_max_mv, vdda_mv;
   uint16_t ovr_now, ovr_low, ovr_latched;
   uint16_t ovr_count[DAQ_OVR_CHANNELS]; /* wrapping */
-  uint8_t kg50_input, chamber_seen;
+  uint8_t kg50_input, chamber_seen, kg1000_input;
 } daq_input_faults_t;
 
 static inline uint16_t daq_input_faults_mv(float volts)
@@ -168,10 +169,27 @@ static inline void daq_input_faults_supply(daq_input_faults_t *s, float vmain_v,
                        vmain_v >= DAQ_FAULT_SUPPLY_RECOVERED_V, now_ms);
 }
 
-/* KG1000 (CH0) mean ADC-pin volts of one acquisition window. */
+/* Changing the KG1000 input ends that input's faults. */
+static inline void daq_input_faults_kg1000_input(daq_input_faults_t *s, uint8_t input)
+{
+  if (input == s->kg1000_input) return;
+  s->kg1000_input = input;
+  daq_input_fault_idle(s, DAQ_FAULT_KG1000_HIGH_RAIL);
+  daq_input_fault_idle(s, DAQ_FAULT_KG1000_LOW_RAIL);
+}
+
+/* KG1000 mean of one acquisition window: AMP1 (CH0) ADC-pin volts, or P5
+ * differential input volts (rails at +/- the x4 full scale). */
 static inline void daq_input_faults_kg1000(daq_input_faults_t *s, float pin_v, uint32_t now_ms)
 {
   if (isnan(pin_v)) return;
+  if (s->kg1000_input == 1U) {
+    daq_input_fault_step(s, DAQ_FAULT_KG1000_HIGH_RAIL, pin_v >= DAQ_FAULT_P5_FULL_SCALE_V,
+                         pin_v < DAQ_FAULT_P5_FULL_SCALE_CLEAR_V, now_ms);
+    daq_input_fault_step(s, DAQ_FAULT_KG1000_LOW_RAIL, pin_v <= -DAQ_FAULT_P5_FULL_SCALE_V,
+                         pin_v > -DAQ_FAULT_P5_FULL_SCALE_CLEAR_V, now_ms);
+    return;
+  }
   daq_input_fault_step(s, DAQ_FAULT_KG1000_HIGH_RAIL, pin_v >= DAQ_FAULT_ADC_FULL_SCALE_V,
                        pin_v < DAQ_FAULT_ADC_FULL_SCALE_CLEAR_V, now_ms);
   daq_input_fault_step(s, DAQ_FAULT_KG1000_LOW_RAIL, pin_v <= DAQ_FAULT_KG1000_LOW_V,
@@ -308,7 +326,7 @@ static inline void daq_input_faults_report(daq_input_faults_t *s, uint32_t words
 {
   for (unsigned i = 0; i < DAQ_INPUT_HEALTH_WORDS; ++i) words[i] = 0U;
   words[0] = DAQ_INPUT_HEALTH_VERSION | ((uint32_t)(s->kg50_input == 1U) << 8U) |
-             ((uint32_t)(s->chamber_seen != 0U) << 9U);
+             ((uint32_t)(s->chamber_seen != 0U) << 9U) | ((uint32_t)(s->kg1000_input == 1U) << 10U);
   words[1] = (uint32_t)daq_input_faults_active(s) | ((uint32_t)s->latched << 16U);
   for (unsigned i = 0; i < DAQ_FAULT_V2_COUNT; ++i)
     words[2U + i / 2U] |= (uint32_t)s->fault[i].episodes << (16U * (i & 1U));

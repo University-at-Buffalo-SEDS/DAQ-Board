@@ -28,7 +28,7 @@ A factory flash (the default `--image factory`) also erases the board's
 LaunchCore persistent store, so records from an older flash layout cannot
 survive into the new image and block the store. It wipes the cached flight
 state, boot identity, recovery floor, commissioning record, load-cell
-calibration and KG50 input setting. With `stm32prog-cli` and `st-flash` (1.8.0
+calibration and KG50/KG1000 input settings (GroundStation sends its own again). With `stm32prog-cli` and `st-flash` (1.8.0
 or newer) only the store pages are erased. `dfu` cannot erase a page range, so
 it mass-erases the whole chip (including the OTA delta region) before writing
 the factory image. `st-util` and `stlink-gdbserver` cannot erase and refuse
@@ -384,7 +384,8 @@ explains that DCACHE1 bypasses internal SRAM on this device. The ADC driver
 therefore uses memory barriers before DMA launch and before consuming its
 completed data, and performs no polling DCACHE maintenance in interrupts.
 
-SD raw records identify CH0 as `kg1000_v` and CH1 as `kg50_v` (P6: `kg50_p6_v`)
+SD raw records identify CH0 as `kg1000_v` and CH1 as `kg50_v` (P6: `kg50_p6_v`;
+P5, the selectable 1000 kg input: `kg1000_p5_v`, see [analog-inputs.md](docs/analog-inputs.md#selectable-p5-1000-kg-input))
 and retain the ADC code, ADC-pin volts (the calibration input), calibrated kg,
 and acquisition timestamp. KG1000/KG50 telemetry and SD values are
 ADC-pin volts; firmware before this change used a historical raw scale (one

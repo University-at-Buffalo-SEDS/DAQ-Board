@@ -5,10 +5,17 @@
  *
  * One frame every DAQ_ACQ_FRAME_US (1 ms), started by a TIM2 compare:
  *
- *   t = 0            scan A: KG1000 (CH0) + chamber PT (CH6), one-shot SCAN
- *   t = slot offset  scan B: one slow item: KG50 in most frames; in FILL the
- *                    die temperature in frame 8 of every 10; one auxiliary
- *                    channel (rotating) in frame 9 of every 10
+ *   t = 0            scan A: KG1000 + chamber PT (CH6), one-shot SCAN. KG1000
+ *                    is the selected input: AMP1 (CH0, gain 1) or P5 pins 3/4
+ *                    as the MCP3564R differential channel CH4-CH5 (gain 4)
+ *   t = slot offset  scan B: one slow item: the selected KG50 input in most
+ *                    frames; in FILL the die temperature in frame 8 of every
+ *                    10; P6's own legs (only while P6 is the KG50 input) in
+ *                    frame 9 of four of every ten patterns
+ *
+ * Only the used channels are converted: the unselected KG1000 and KG50
+ * inputs and the spare inputs (CH4/CH5/CH7, CH1 when P6 is selected) are
+ * never scanned.
  *
  * Scan A never changes during a profile, so both fast channels are converted
  * at exactly the same instants in every frame (1 kHz, no gaps). Scan B uses
@@ -43,6 +50,14 @@
 #define DAQ_ACQ_TEMPERATURE_FRAME 8U /* FILL only */
 #define DAQ_ACQ_ITEM_TEMPERATURE 12U /* MCP3564R TEMP channel ID */
 #define DAQ_ACQ_ITEM_P6 9U           /* CH2-CH3 differential channel ID */
+/* KG1000 input on P5: pins 3/4 are MCP3564R CH4/CH5, read as the ADC's own
+ * differential channel DIFF C (channel ID 10, SCAN bit 10), never two
+ * single-ended conversions subtracted in software. A different pair is this
+ * one line (DIFF A..D = IDs 8..11). */
+#define DAQ_ACQ_ITEM_P5 10U
+#define DAQ_ACQ_P5_SCAN (1UL << DAQ_ACQ_ITEM_P5)
+#define DAQ_ACQ_KG1000_AMP1 0U
+#define DAQ_ACQ_KG1000_P5 1U
 #define DAQ_ACQ_ITEM_NONE 0xFFU
 
 #define DAQ_ADC_MCLK_HZ 16000000U
@@ -50,10 +65,25 @@
  * command) sets conversion mode; each configuration burst writes CONFIG0
  * first, so it also stops any conversion before changing anything. */
 #define DAQ_ACQ_CONFIG0_STANDBY 0x82U
-/* CONFIG2: BOOST x2, gain x1 (0xCF) or x16 (0xEF), AZ_MUX on. */
+/* CONFIG2: BOOST x2, gain x1 (0xCF), x4 (0xDF) or x16 (0xEF), AZ_MUX on. */
 #define DAQ_ACQ_CONFIG2_GAIN1 0xCFU
+#define DAQ_ACQ_CONFIG2_GAIN4 0xDFU
 #define DAQ_ACQ_CONFIG2_GAIN16 0xEFU
 #define DAQ_ACQ_P6_GAIN 16.0f
+/* P5 shares scan A, and so its PGA gain, with the chamber PT. x4 is the
+ * highest gain at which the chamber still fits: full scale +/-VREF/4 =
+ * +/-0.6 V at the pin (+/-0.55 V on this board's ~2.2 V reference), and the
+ * PX309's 5 V maximum is 0.4545 V after the 10k:1k divider. The 1000 kg cell
+ * (~1.9 mV/V, VREF_BUF excitation) gives ~4.6 mV at 1000 kg, far inside it:
+ * 1000 kg = 1.9e-3 x 4 x 2^23 = 63,750 codes, 0.0157 kg per code (ratiometric,
+ * independent of the reference value). */
+#define DAQ_ACQ_P5_GAIN 4.0f
+/* PGA gain of a scan from its CONFIG2 GAIN[5:3] field. */
+static inline float daq_acq_config2_gain(uint8_t config2)
+{
+  static const float gains[8] = {1.0f / 3.0f, 1.0f, 2.0f, 4.0f, 8.0f, 16.0f, 32.0f, 64.0f};
+  return gains[(config2 >> 3U) & 7U];
+}
 /* CONFIG3: one-shot SCAN cycle (returns to standby), 32-bit data with
  * channel ID, no digital calibration. */
 #define DAQ_ACQ_CONFIG3 0xB0U
@@ -90,6 +120,7 @@
 #define DAQ_ACQ_SETTLE_US 10U
 #define DAQ_ACQ_FAST_CHANNELS (DAQ_CHAMBER_SCAN_MASK != 0U ? 2U : 1U)
 #define DAQ_ACQ_FAST_SCAN (0x000001U | DAQ_CHAMBER_SCAN_MASK)
+#define DAQ_ACQ_FAST_SCAN_P5 (DAQ_ACQ_P5_SCAN | DAQ_CHAMBER_SCAN_MASK)
 
 #define DAQ_ACQ_FILL_FAST_US DAQ_ACQ_CONV_US(DAQ_ACQ_FILL_FAST_OSR, 1U, DAQ_ACQ_FAST_CHANNELS)
 #define DAQ_ACQ_LAUNCH_FAST_US DAQ_ACQ_CONV_US(DAQ_ACQ_LAUNCH_FAST_OSR, 1U, DAQ_ACQ_FAST_CHANNELS)
@@ -125,38 +156,45 @@ typedef struct {
   uint32_t scan;      /* SCAN register value */
 } daq_acq_scan_t;
 
-static inline daq_acq_scan_t daq_acq_fast_scan(uint8_t profile)
+/* Scan A for the selected KG1000 input (DAQ_ACQ_KG1000_*). Both inputs use
+ * the same OSR and channel count, so the conversion instants, durations and
+ * timestamps are identical; only the channel and the PGA gain differ. */
+static inline daq_acq_scan_t daq_acq_fast_scan(uint8_t profile, uint8_t kg1000_input)
 {
   const uint8_t launch = profile == DAQ_ACQ_PROFILE_LAUNCH;
+  const uint8_t p5 = kg1000_input == DAQ_ACQ_KG1000_P5;
   return (daq_acq_scan_t){
     .config1 = launch ? DAQ_ACQ_CONFIG1(DAQ_ACQ_LAUNCH_FAST_OSR, 0U) : DAQ_ACQ_CONFIG1(DAQ_ACQ_FILL_FAST_OSR, 0U),
-    .config2 = DAQ_ACQ_CONFIG2_GAIN1, .channels = DAQ_ACQ_FAST_CHANNELS,
+    .config2 = p5 ? DAQ_ACQ_CONFIG2_GAIN4 : DAQ_ACQ_CONFIG2_GAIN1, .channels = DAQ_ACQ_FAST_CHANNELS,
     .item = DAQ_ACQ_ITEM_NONE,
     .conv_us = (uint16_t)(launch ? DAQ_ACQ_LAUNCH_FAST_US : DAQ_ACQ_FILL_FAST_US),
-    .offset_us = 0U, .scan = DAQ_ACQ_FAST_SCAN};
+    .offset_us = 0U, .scan = p5 ? DAQ_ACQ_FAST_SCAN_P5 : DAQ_ACQ_FAST_SCAN};
 }
 
-/* Auxiliary rotation: DAQ_ACQ_AUX_ROTATION slots, one every 10 ms, so the
- * whole rotation repeats every 100 ms. It holds every MCP3564R channel that is
- * not a fast channel and not the selected KG50 input. P6's legs CH2 and CH3
- * open each half of the rotation, back to back, so the leg-balance check gets
- * a CH2/CH3 pair 10 ms apart every 50 ms; the other channels fill the
- * remaining slots in turn (each at least every 100 ms). */
+/* Health rotation: DAQ_ACQ_AUX_ROTATION entries, one per 10 ms pattern (frame
+ * 9), so it repeats every 100 ms. Only channels a health check uses: P6's
+ * legs CH2 and CH3 while P6 is the KG50 input (its leg-balance and common-mode
+ * checks; they open each half, back to back, so a CH2/CH3 pair 10 ms apart
+ * every 50 ms), and the excitation monitor when one is assigned. Every other
+ * entry is the selected KG50 input itself: spare and unselected inputs are not
+ * converted. */
 #define DAQ_ACQ_AUX_ROTATION 10U
+/* DAQ_EXCITATION_ADC_CHANNEL (daq_channel_stats.h, a build option, default
+ * -1 = none) is the only spare input with a health check. */
+#ifndef DAQ_EXCITATION_ADC_CHANNEL
+#define DAQ_EXCITATION_ADC_CHANNEL -1
+#endif
 static inline unsigned daq_acq_aux_items(uint8_t profile, uint8_t kg50_input, uint8_t items[DAQ_ACQ_AUX_ROTATION])
 {
   (void)profile;
-  uint8_t others[8];
-  unsigned count = 0U;
-  for (unsigned channel = 1U; channel <= 7U; ++channel) {
-    if (daq_chamber_is_channel(channel) || channel == 2U || channel == 3U) continue;
-    if (channel == 1U && kg50_input == 0U) continue;
-    others[count++] = (uint8_t)channel;
-  }
-  unsigned next = 0U;
+  const uint8_t kg50 = kg50_input == 1U ? DAQ_ACQ_ITEM_P6 : 1U;
   for (unsigned i = 0U; i < DAQ_ACQ_AUX_ROTATION; ++i) {
     const unsigned half = i % (DAQ_ACQ_AUX_ROTATION / 2U);
-    items[i] = half == 0U ? 2U : half == 1U ? 3U : others[next++ % count];
+    items[i] = kg50_input == 1U && half == 0U ? 2U : kg50_input == 1U && half == 1U ? 3U : kg50;
+#if DAQ_EXCITATION_ADC_CHANNEL >= 0
+    if (half == 2U && !daq_chamber_is_channel((unsigned)DAQ_EXCITATION_ADC_CHANNEL))
+      items[i] = (uint8_t)DAQ_EXCITATION_ADC_CHANNEL;
+#endif
   }
   return DAQ_ACQ_AUX_ROTATION;
 }

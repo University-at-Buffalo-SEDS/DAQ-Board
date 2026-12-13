@@ -17,10 +17,10 @@
 #endif
 
 #define SD_FORMAT_ID "daq"
-#define SD_FORMAT_VERSION "4"
+#define SD_FORMAT_VERSION "5"
 #define SD_FORMAT_BOARD "DAQ"
 #define SD_FORMAT_TICK_HZ "1000"
-#define SD_FORMAT_SCHEMA "bc9e710a"
+#define SD_FORMAT_SCHEMA "7ac614e3"
 
 #define SD_FORMAT_COLUMNS_LINE \
     "# seds-sd-columns,u64:ms,u64:ms,label,vec,vec,vec,vec,clock,f32:degC,i32:code,u64:tick,u32:Hz,u64:seq\r\n"
@@ -31,9 +31,12 @@
  * column (`v=ovr`: 1 / -1 / empty; calibrated_value is inf/-inf then), and
  * vdda_v (VREFINT code, VDDA volts) joins a supply reading (on a 5 mV move,
  * at least every 100 ms), and supply readings' pin
- * volts are converted with that VDDA. */
+ * volts are converted with that VDDA.
+ * Version 5: kg1000_p5_v, the 1000 kg cell on P5 (MCP3564R differential
+ * CH4-CH5 at x4, input volts), and the # calibration line names the
+ * KG1000 input (kg1000_input=amp1|p5_differential, kg1000_p5_gain=4). */
 #define SD_FORMAT_RECORDS_LINES \
-    "# seds-sd-records,kg1000_v:v=ovr:a=code:r=V:c=kg@1000000,kg50_v:v=ovr:a=code:r=V:c=kg@1000000,kg50_p6_v:v=ovr:a=code:r=V:c=V@1000000,chamber_pressure_v:v=ovr:a=code:r=V:c=psig@1000000,excitation_v:v=ovr:a=code:r=V:c=V@1000000\r\n" \
+    "# seds-sd-records,kg1000_v:v=ovr:a=code:r=V:c=kg@1000000,kg50_v:v=ovr:a=code:r=V:c=kg@1000000,kg50_p6_v:v=ovr:a=code:r=V:c=V@1000000,kg1000_p5_v:v=ovr:a=code:r=V:c=V@1000000,chamber_pressure_v:v=ovr:a=code:r=V:c=psig@1000000,excitation_v:v=ovr:a=code:r=V:c=V@1000000\r\n" \
     "# seds-sd-records,mcp3564r_ch2_v:v=ovr:a=code:r=V:c=V@1000000,mcp3564r_ch3_v:v=ovr:a=code:r=V:c=V@1000000,mcp3564r_ch4_v:v=ovr:a=code:r=V:c=V@1000000,mcp3564r_ch5_v:v=ovr:a=code:r=V:c=V@1000000,mcp3564r_ch6_v:v=ovr:a=code:r=V:c=V@1000000,mcp3564r_ch7_v:v=ovr:a=code:r=V:c=V@1000000\r\n" \
     "# seds-sd-records,input_voltage_v:a=code:r=V:c=V,input_current_a:a=code:r=V:c=A,vdda_v:a=code:r=V:c=V,valve_pressure_psi:v=psi:a=code:r=code:c=psi\r\n" \
     "# seds-sd-records,adc1_aux_v:v=V,analog_in_1_v:v=V,analog_in_2_v:v=V,analog_in_3_v:v=V,analog_in_4_v:v=V,analog_in_5_v:v=V,analog_in_6_v:v=V,analog_in_7_v:v=V,analog_in_8_v:v=V\r\n" \

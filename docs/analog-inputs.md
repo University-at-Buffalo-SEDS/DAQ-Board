@@ -2,7 +2,7 @@
 
 Source: `Schematic PDF_[No Variations] (2).pdf`, revision A, sheets 1–3 and
 7–10. The table identifies the individual connector pins and their telemetry.
-When the P6 bridge is selected, its load reading is one differential ADC conversion.
+When the P6 or P5 bridge is selected, its load reading is one differential ADC conversion.
 The existing load-cell connectors P7/P8 remain MCP CH0/CH1, with unchanged
 gain/filter settings; they report ADC-pin volts like CH2–5.
 
@@ -10,8 +10,9 @@ gain/filter settings; they report ADC-pin volts like CH2–5.
 
 The bench-confirmed connector order on the DAQ board, from left to right, is
 **P6** (50 kg load cell), **P5** (1000 kg load cell), then **P4** (high-voltage
-inputs, with the chamber pressure transducer on HVAIN1). The current firmware
-reads the 1000 kg channel from AMP1.
+inputs, with the chamber pressure transducer on HVAIN1). The 1000 kg input is
+selectable: AMP1 (P7, CH0) or the P5 bridge (see
+[Selectable P5 1000 kg input](#selectable-p5-1000-kg-input)).
 
 | Signal | Connector pin | ADC / MCU pin | Telemetry and zero-based index |
 |---|---|---|---|
@@ -25,8 +26,8 @@ reads the 1000 kg channel from AMP1.
 | SAR_IN8 | P1/4 | ADC1 IN8 / PA3 | DAQ_SAR_VOLTAGES[7] |
 | MCP CH2 | P6/3 | MCP3564R CH2 | DAQ_SDADC_VOLTAGES[0] |
 | MCP CH3 | P6/4 | MCP3564R CH3 | DAQ_SDADC_VOLTAGES[1] |
-| MCP CH4 | P5/3 | MCP3564R CH4 | DAQ_SDADC_VOLTAGES[2] |
-| MCP CH5 | P5/4 | MCP3564R CH5 | DAQ_SDADC_VOLTAGES[3] |
+| MCP CH4 | P5/3 | MCP3564R CH4 | DAQ_SDADC_VOLTAGES[2] (not scanned: see below) |
+| MCP CH5 | P5/4 | MCP3564R CH5 | DAQ_SDADC_VOLTAGES[3] (not scanned: see below) |
 | HVAIN1 | P4/3 | MCP3564R CH6, 10k/1k divider | DAQ_SDADC_VOLTAGES[4] |
 | HVAIN2 | P4/4 | MCP3564R CH7, 10k/1k divider | DAQ_SDADC_VOLTAGES[5] |
 | ISENSE1_OUT | J7 current path, U3 output | ADC1 IN12 / PA7 | DAQ_CURRENT_SENSE[0] volts, [2] amps |
@@ -81,15 +82,19 @@ NaN and does not prevent the other inputs or external ADC queue from being read.
 The current sensor's unconnected *current path* should nominally report near
 zero amps; open voltage inputs may float and are not detected as disconnected.
 
-KG1000 (CH0) and the assigned chamber input (default CH6) are the fast pair,
-converted in every 1 ms frame. The other MCP inputs share the frame's slot:
-the selected KG50 input in 8 of 10 frames (9 in LAUNCH), the die temperature
-in one (FILL only), and one auxiliary channel in the last, rotating through a
-10-entry list every 100 ms (`daq_acq_aux_items`): CH2 and CH3 (the P6 legs)
-open each half, so each is converted every 50 ms; CH1 (when P6 is the KG50
-input), CH4, CH5 and CH7 fill the other slots, each at least every 100 ms.
-Auxiliary conversions use the same reference and unity gain as the fast pair,
-OSR 256 in FILL and OSR 64 in LAUNCH. SDADC values are the latest 3-sample
+The selected KG1000 input (AMP1 CH0, or P5 as differential channel CH4-CH5)
+and the assigned chamber input (default CH6) are the fast pair, converted in
+every 1 ms frame. **Only the used channels are converted.** The frame's slot
+holds the selected KG50 input, the die temperature in one frame of ten (FILL
+only), and, while P6 is the KG50 input, P6's own legs CH2 and CH3 for its
+leg-balance check: they open each half of a 10-entry list that advances
+every 10 ms (`daq_acq_aux_items`), so each is converted every 50 ms. The other
+list entries are the KG50 input itself. The unselected KG1000 and KG50
+inputs, the spare inputs CH4, CH5 and CH7, and CH1 while P6 is selected are
+never scanned; their `DAQ_SDADC_VOLTAGES` entries read NaN. An assigned
+excitation monitor (`DAQ_EXCITATION_ADC_CHANNEL`, default none) takes one
+list entry. Leg conversions use unity gain, OSR 256 in FILL and OSR 64 in
+LAUNCH. SDADC values are the latest 3-sample
 median of each channel (the chamber entry is its 20 ms fast bin), reported at
 10 Hz; a value older than `DAQ_AUX_STALE_MS` (300 ms) reports NaN. Load cells
 use the same ADC-pin volts scale (see [load-cell inputs](loadcell-inputs.md)
@@ -300,3 +305,70 @@ GroundStation. Auxiliary CH2/CH3 voltage reports remain separate, slow channels.
 
 Gain and scan mapping: Microchip MCP3561/2/4R DS20006391C, CONFIG2 register 8-4
 and ADC channel selection table 5-15.
+
+## Selectable P5 1000 kg input
+
+AMP1 is defective, so the 1000 kg cell can be read like the 50 kg cell on
+P6: straight from the bridge, as one of the MCP3564R's own differential
+channels. GroundStation's `kg1000_input` setting (label "1000 kg input",
+choices AMP1 and P5 differential) sends the managed `DAQ_KG1000_INPUT` UInt8
+packet: source 0 is AMP1/P7 (CH0, as before), source 1 is P5 pin 3 (+) minus
+pin 4 (-), MCP3564R channel CH4-CH5 (DIFF C, SCAN bit 10,
+`DAQ_ACQ_P5_SCAN`). The ADC forms the difference in one conversion with
+AZ_MUX; the firmware never subtracts two single-ended readings. A different
+pair is one line in `daq_acq_schedule.h` (`DAQ_ACQ_ITEM_P5`).
+
+Wiring is P6's: pin 1 +VREF_BUF excitation (E+), pins 2 and 5 ground (E-),
+pin 3 S+, pin 4 S-, pin 6 (+3V3A) left open. The excitation is the ADC's own
+reference, so the reading is ratiometric.
+
+**Scan and gain.** P5 takes CH0's place in fast scan A, beside the chamber,
+with the same OSR, so KG1000 keeps 1000 conversions per second at exactly
+1 ms spacing in both profiles; the timestamps use the same model. P5 converts
+before the chamber in the scan (AMP1 after it), so its midpoint is 96 us
+(FILL) / 192 us (LAUNCH) after the frame tick instead of 288 / 576 us. A
+scan has one PGA gain, so the chamber shares P5's: **x4** (CONFIG2 0xDF), the
+highest gain at which the chamber still fits (full scale +/-VREF/4, +/-0.6 V
+at the pin, 6.6 V at the connector; +/-0.55 V / 6.05 V on this board's
+~2.2 V reference; the PX309 maximum is 5 V). The cell (2 mV/V nominal,
+about 1.9 mV/V measured) gives about 4.6 mV at 1000 kg, 1.3 % of the x4 range:
+1000 kg = 1.9e-3 x 4 x 2^23 = 63,750 codes, **0.0157 kg per code**
+(0.0149 at 2.0 mV/V), whatever the reference value. The driver divides every
+conversion by the gain of the scan that took it, so the chamber's volts and
+psi are unchanged. The input switch applies at a frame boundary.
+
+**Reports.** While P5 is selected the fast-pair slot is `DAQ_KG1000_SELECTED`,
+four Float32 values `[1, input volts, chamber psig, chamber V]` (chamber NaN
+when its bin is missing), at the same 50 Hz and with the same 20 ms median
+bins as `DAQ_LOADCELL_CHAMBER`. The tag lets GroundStation reject a late
+packet from the other input. `DAQ_INPUT_HEALTH` word 0 bit 10 is set while
+P5 is the input; the KG1000 rail faults then use +/-0.6 V input volts, its
+noise/drift statistics are input volts, and over-range bit 0 describes P5.
+
+**SD.** Every P5 conversion is a raw record `kg1000_p5_v` (record channel 13,
+microsecond time) with the signed code and input volts; its
+`calibrated_value` is the same input volts. The on-board KG1000 coefficients
+are AMP1's (`kg1000_calibration_source=amp1`) and never apply to P5. Each
+`# calibration` line names the input with `kg1000_input=amp1` or
+`kg1000_input=p5_differential` and `kg1000_p5_gain=4`; a switch writes a new
+line.
+
+**Calibration and persistence.** GroundStation keeps a separate KG1000
+calibration profile for each input; a new P5 profile needs zero and span
+calibration before it reports kilograms. The DAQ keeps the selection in flash
+(key `KIAD`), so a reboot without GroundStation converts the same input;
+GroundStation's value wins when it arrives. `BOARD_HEALTH` config flags:
+bit 11 the applied input, bit 12 set by the station this boot, bit 13
+restored from flash.
+
+**Noise (datasheet).** DS20006391A table 2-3 (internal 2.4 V reference,
+AZ_MUX off; AZ_MUX improves it by about sqrt(2)) gives the input-referred RMS
+noise per conversion. KG1000 on P5 at x4: OSR 128 (FILL) 4.27 uV, about
+3.0 uV with AZ_MUX = 0.66 kg; OSR 256 (LAUNCH) 2.99 uV, about 2.1 uV = 0.46 kg
+per conversion. Each published 20 ms value averages 20 conversions after a
+3-sample median: about 0.15 kg (FILL) and 0.10 kg (LAUNCH) for white noise.
+The amplified AMP1 path had about 0.014 kg ADC noise per conversion; the
+direct input trades resolution for a working channel. A dedicated x16 scan
+for P5 would give about 0.9 uV (0.2 kg per conversion) but needs a third scan
+per frame and a slower chamber; it is not done here. These are datasheet
+values; the bench must confirm them with the cell connected.

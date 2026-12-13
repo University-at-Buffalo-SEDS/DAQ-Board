@@ -74,6 +74,7 @@ class SdLiveIsolationTests(unittest.TestCase):
 #define SEDS_DT_KG1000 100
 #define SEDS_DT_KG50 101
 #define SEDS_DT_DAQ_KG50_SELECTED 102
+#define SEDS_DT_DAQ_KG1000_SELECTED 4242
 #define SEDS_DT_DAQ_LOADCELL_CHAMBER 103
 #define SEDS_DT_DAQ_ADC_TEMPERATURE 104
 typedef int SedsResult;

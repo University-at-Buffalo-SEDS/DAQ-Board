@@ -15,11 +15,12 @@ class SedsnetRoutingContract(unittest.TestCase):
             for path in (ROOT / "Core" / "Src").glob("*.c")
         )
         self.assertNotIn("seds_router_set_route", sources)
-        self.assertEqual(sources.count("seds_router_set_typed_route("), 6)
+        self.assertEqual(sources.count("seds_router_set_typed_route("), 7)
         self.assertIn("seds_router_set_typed_route(r, -1, (uint32_t)SEDS_DT_KG1000,\n"
                       "                                       g_can_side_id, true)", sources)
         self.assertIn("seds_router_set_typed_route(r, -1, (uint32_t)SEDS_DT_KG50,", sources)
         self.assertIn("seds_router_set_typed_route(r, -1, (uint32_t)SEDS_DT_DAQ_KG50_SELECTED,", sources)
+        self.assertIn("seds_router_set_typed_route(r, -1, (uint32_t)SEDS_DT_DAQ_KG1000_SELECTED,", sources)
 
     def test_combined_pressure_uses_the_same_can_fallback_as_scalar_loadcell(self):
         source = (ROOT / "Core/Src/telemetry.c").read_text()

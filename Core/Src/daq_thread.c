@@ -95,6 +95,8 @@ static ULONG g_daq_thread_stack[DAQ_THREAD_STACK_SIZE / sizeof(ULONG)];
 
 typedef struct
 {
+  /* Indexed by MCP3564R channel ID: CH0..CH7, 9 (P6 CH2-CH3). Index 0 is the
+   * KG1000 input, AMP1 (CH0) or P5 (scan channel 10): only one is scanned. */
   int64_t code_sum[10];
   float sum[10];
   float voltage_sum[10];
@@ -104,7 +106,7 @@ typedef struct
 /* Published (network/display) values completed during one drain. SD keeps
  * every raw conversion; these are the median-filtered report bins
  * (daq_median.h, rates in daq_rates.h). Times are bin centres, uptime ms. */
-typedef struct { float value; uint64_t captured_ms; uint8_t ready; } daq_bin_output_t;
+typedef struct { float value; uint64_t captured_ms; uint8_t ready, input; } daq_bin_output_t;
 typedef struct { daq_bin_output_t kg1000, kg50, chamber_v; } daq_loadcell_bins_t;
 
 /* Latest median-filtered auxiliary MCP3564R channel values (CH1..CH7 that
@@ -133,7 +135,7 @@ static void daq_report_bin(daq_bin_us_t *bin, daq_median_t *median, float value,
   daq_bin_out_t out;
   const float filtered = daq_median_add(median, value);
   if (daq_bin_us_add(bin, filtered, sample_us, period_us, &out) && output != NULL)
-    *output = (daq_bin_output_t){out.mean, out.centre_us / 1000U, 1U};
+    *output = (daq_bin_output_t){out.mean, out.centre_us / 1000U, 1U, 0U};
 }
 
 /* An over-range conversion: never enters the median or the mean; it only
@@ -143,7 +145,7 @@ static void daq_report_over(daq_bin_us_t *bin, int8_t direction, uint64_t sample
 {
   daq_bin_out_t out;
   if (daq_bin_us_add_over(bin, direction, sample_us, period_us, &out) && output != NULL)
-    *output = (daq_bin_output_t){out.mean, out.centre_us / 1000U, 1U};
+    *output = (daq_bin_output_t){out.mean, out.centre_us / 1000U, 1U, 0U};
 }
 
 /* One window's value of `channel` for the fault checks: the over-range
@@ -199,6 +201,7 @@ static uint16_t daq_drain_ext_adc(daq_snapshot_t *snapshot,
   static daq_bin_us_t kg1000_bin, kg50_bin, chamber_bin;
   static uint8_t medians_ready;
   static uint8_t kg50_bins_channel = 1U;
+  static uint8_t kg1000_bins_channel = 0U;
   if (!medians_ready)
   {
     daq_median_init(&kg1000_median, DAQ_FAST_MEDIAN);
@@ -221,7 +224,8 @@ static uint16_t daq_drain_ext_adc(daq_snapshot_t *snapshot,
   const uint16_t adc_capacity = supply != NULL && capacity >= 3U ? (uint16_t)(capacity - 3U) : capacity;
   for (;;)
   {
-    if (sample.sample_valid != 0U && (sample.channel < 8U || sample.channel == 9U) && count < adc_capacity)
+    if (sample.sample_valid != 0U && (sample.channel < 8U || sample.channel == 9U || sample.channel == DAQ_ACQ_ITEM_P5) &&
+        count < adc_capacity)
     {
       const uint8_t channel = sample.channel;
       const float raw = sample.raw_value;
@@ -238,9 +242,21 @@ static uint16_t daq_drain_ext_adc(daq_snapshot_t *snapshot,
       const uint64_t captured_uptime = board_uptime_project(mono_now, (uint32_t)sample.monotonic_ms);
       const uint64_t captured_us = captured_uptime * 1000U + sample.sample_us % 1000U;
       daq_bin_output_t *none = NULL;
-      if (channel == 0U) {
-        if (over != 0) daq_report_over(&kg1000_bin, over, captured_us, DAQ_FAST_REPORT_US, bins ? &bins->kg1000 : none);
-        else daq_report_bin(&kg1000_bin, &kg1000_median, raw, captured_us, DAQ_FAST_REPORT_US, bins ? &bins->kg1000 : none);
+      const uint8_t kg1000 = channel == 0U || channel == DAQ_ACQ_ITEM_P5;
+      if (kg1000 && channel != kg1000_bins_channel)
+      {
+        /* A KG1000 input switch: the other input's conversions never share a
+         * median or a report bin with this one's. */
+        kg1000_bin = (daq_bin_us_t){0};
+        daq_median_init(&kg1000_median, DAQ_FAST_MEDIAN);
+        kg1000_bins_channel = channel;
+      }
+      if (kg1000) {
+        daq_bin_output_t kg1000_out = {0};
+        if (over != 0) daq_report_over(&kg1000_bin, over, captured_us, DAQ_FAST_REPORT_US, &kg1000_out);
+        else daq_report_bin(&kg1000_bin, &kg1000_median, raw, captured_us, DAQ_FAST_REPORT_US, &kg1000_out);
+        kg1000_out.input = channel == DAQ_ACQ_ITEM_P5 ? 1U : 0U;
+        if (kg1000_out.ready && bins != NULL) bins->kg1000 = kg1000_out;
       }
       else if (channel == kg50_channel) {
         if (over != 0) daq_report_over(&kg50_bin, over, captured_us, DAQ_KG50_REPORT_US, bins ? &bins->kg50 : none);
@@ -266,7 +282,9 @@ static uint16_t daq_drain_ext_adc(daq_snapshot_t *snapshot,
         daq_channel_stats_add(&g_daq_stats[stats], channel == 9U || channel < 2U ? raw : corrected,
                               (uint32_t)sample.monotonic_ms);
       /* The SD record's calibrated value: over-range marker, chamber psi,
-       * KG50/KG1000 calibration, or connector volts. */
+       * KG50/KG1000 calibration, or connector volts. The differential inputs
+       * (P6, P5) keep their input volts: the on-board coefficients belong to
+       * AMP2/AMP1 and never apply to them; GroundStation calibrates them. */
       const float calibrated = over != 0 ? marker : daq_chamber_is_channel(channel) ? daq_chamber_pressure_psi(corrected) : channel > 1U ? corrected : channel == 1U
           ? daq_calibration_apply_kg50(calibration, corrected)
           : calibration->kg1000_slope * corrected + calibration->kg1000_intercept;
@@ -276,13 +294,13 @@ static uint16_t daq_drain_ext_adc(daq_snapshot_t *snapshot,
       /* ST-Link bench host attached: keep the latest conversion per channel. */
       if (DAQ_BENCH_CAPTURING())
         daq_bench_note_mcp(channel, (uint8_t)(1U | (over > 0 ? 2U : 0U) | (over < 0 ? 4U : 0U)),
-                           daq_chamber_is_channel(channel) ? 2U : channel < 2U ? 1U : 0U,
+                           daq_chamber_is_channel(channel) ? 2U : channel < 2U || channel == DAQ_ACQ_ITEM_P5 ? 1U : 0U,
                            sample.code, sample.voltage_v, record_raw, calibrated,
                            sample.temperature_c, (uint32_t)sample.monotonic_ms);
 #endif
       if (records != NULL)
       {
-        records[count].channel = channel;
+        records[count].channel = channel == DAQ_ACQ_ITEM_P5 ? SD_RAW_CHANNEL_KG1000_P5 : channel;
         records[count].monotonic_ms = (uint32_t)sample.monotonic_ms;
         records[count].sample_us = (uint16_t)(sample.sample_us % 1000U);
         records[count].record_sequence = ++raw_sequence;
@@ -299,10 +317,11 @@ static uint16_t daq_drain_ext_adc(daq_snapshot_t *snapshot,
       if (sample.code != 0) g_daq_nonzero_raw_sample_count++;
       if (over == 0)
       {
-        window->code_sum[channel] += sample.code;
-        window->sum[channel] += raw;
-        window->voltage_sum[channel] += sample.voltage_v;
-        window->count[channel]++;
+        const uint8_t index = kg1000 ? 0U : channel;
+        window->code_sum[index] += sample.code;
+        window->sum[index] += raw;
+        window->voltage_sum[index] += sample.voltage_v;
+        window->count[index]++;
       }
       count++;
     }
@@ -524,6 +543,7 @@ typedef struct {
   uint8_t chamber_valid;
   uint32_t flags;
   uint8_t kg50_input;
+  uint8_t kg1000_input; /* DAQ_ACQ_KG1000_* of the KG1000 bin */
 } daq_report_t;
 
 /* Acquisition publishes only into fixed latest-value slots. SD queue or
@@ -531,7 +551,15 @@ typedef struct {
 static void daq_offer_live_report(const daq_report_t *report)
 {
 #ifdef TELEMETRY_ENABLED
-  if (report->flags & DAQ_REPORT_KG1000) {
+  if ((report->flags & DAQ_REPORT_KG1000) && report->kg1000_input == 1U) {
+    /* P5: [source 1, input volts, chamber psig, chamber V] in one packet per
+     * 20 ms bin; the source tag keeps GroundStation from mixing AMP1 and P5
+     * values. A missing chamber bin travels as NaN, never as zero. */
+    const uint8_t chamber = report->chamber_valid && !isnan(report->chamber[0]) && !isnan(report->chamber[1]);
+    const float tagged[] = {1.0f, report->kg1000, chamber ? report->chamber[0] : NAN,
+                            chamber ? report->chamber[1] : NAN};
+    daq_network_offer(DAQ_NETWORK_KG1000, SEDS_DT_DAQ_KG1000_SELECTED, tagged, 4U, report->kg1000_ms);
+  } else if (report->flags & DAQ_REPORT_KG1000) {
     if (report->chamber_valid && !isnan(report->chamber[0]) && !isnan(report->chamber[1])) {
       const float combined[] = {report->kg1000, report->chamber[0], report->chamber[1]};
       daq_network_offer(DAQ_NETWORK_KG1000, SEDS_DT_DAQ_LOADCELL_CHAMBER,
@@ -601,7 +629,8 @@ static void daq_observe_input_faults(const daq_snapshot_t *snapshot,
   temperature_over_seen = temperature_over;
   ovr->count[DAQ_OVR_BIT_TEMPERATURE] = temperature_new > UINT16_MAX ? UINT16_MAX : (uint16_t)temperature_new;
   ovr->last[DAQ_OVR_BIT_TEMPERATURE] = g_mcp3564r_diag.temperature_over_range_last;
-  const float kg1000_v = daq_window_value(window, ovr, 0U, 0);
+  const uint8_t kg1000_input = mcp3564r_kg1000_input();
+  const float kg1000_v = daq_window_value(window, ovr, 0U, 0); /* index 0: the KG1000 input */
   const float kg50_v = daq_window_value(window, ovr, kg50, 0);
   const uint32_t saved = __get_PRIMASK();
   __disable_irq();
@@ -616,6 +645,7 @@ static void daq_observe_input_faults(const daq_snapshot_t *snapshot,
   else if (snapshot->analog_sample_fresh) daq_input_faults_supply(faults, snapshot->input_voltage_v, now);
   daq_input_faults_over_range(faults, ovr);
   /* Over range reaches the rail checks as +/-INFINITY: at or past the rail. */
+  daq_input_faults_kg1000_input(faults, kg1000_input);
   if (!isnan(kg1000_v)) daq_input_faults_kg1000(faults, kg1000_v, now);
   daq_input_faults_kg50_input(faults, kg50_input);
   if (!isnan(kg50_v)) daq_input_faults_kg50(faults, kg50_v, now);
@@ -678,7 +708,8 @@ int daq_input_health_take(uint32_t now_ms, uint32_t words[DAQ_INPUT_HEALTH_WORDS
 static void daq_offer_kg1000(daq_report_t *report, daq_bin_output_t *kg1000, const daq_bin_output_t *chamber)
 {
   daq_report_t one = {.monotonic_ms = report->monotonic_ms, .kg1000 = kg1000->value,
-                      .kg1000_ms = kg1000->captured_ms, .flags = DAQ_REPORT_KG1000};
+                      .kg1000_ms = kg1000->captured_ms, .flags = DAQ_REPORT_KG1000,
+                      .kg1000_input = kg1000->input};
   /* An over-range chamber bin travels as +/-INFINITY in both fields. */
   if (chamber != NULL && !isnan(chamber->value)) {
     one.chamber[1] = chamber->value;
