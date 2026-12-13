@@ -1822,10 +1822,14 @@ static uint8_t g_sd_dl_open, g_sd_dl_dir;
 size_t sd_card_download_handle_size(void) { return sizeof(FX_FILE); }
 static void sd_dl_mark(uint8_t open) { g_sd_dl_open = open; sd_file_stream_handle_open(open != 0U); }
 /* Listing borrows the media default directory only inside one writer turn and
- * restores the root before returning; only the iterator position persists. */
+ * restores the root before returning; only the iterator position and FileX's
+ * entry count of the folder persist. FileX counts a folder only at entry 0 and
+ * keeps the count in the default path, where selecting the folder again
+ * replaces it by the 0 of the card: every later entry would read as the end. */
 static uint8_t g_sd_dl_list_valid, g_sd_dl_list_dir;
 static uint16_t g_sd_dl_list_next;
 static ULONG g_sd_dl_list_entry;
+static ULONG64 g_sd_dl_list_entries;
 static uint32_t g_sd_dl_last_ms;
 static struct { uint8_t active, growing; uint32_t ticket, pos, size; } g_sd_dl_hash;
 volatile uint32_t g_sd_dl_reads, g_sd_dl_lists, g_sd_dl_opens, g_sd_dl_hashes, g_sd_dl_errors;
@@ -1851,16 +1855,24 @@ static uint8_t sd_dl_name_is_open_log(const char *path)
 static uint8_t sd_dl_list(const sd_file_request_t *request, uint8_t *block, uint32_t *size_out, uint8_t *flags)
 {
   uint8_t result = SD_FILE_STATUS_IO_ERROR;
-  const UINT set = fx_directory_default_set(&g_sd_media, (CHAR *)sd_file_directory(request->dir));
+  CHAR *directory = (CHAR *)sd_file_directory(request->dir);
+  UINT set = fx_directory_default_set(&g_sd_media, directory);
   if (set != FX_SUCCESS) {
+    /* FileX's default_set maps even media read failures to INVALID_PATH. The
+     * attributes lookup returns the original search status for this absolute path. */
+    if (set == FX_INVALID_PATH) {
+      UINT attributes;
+      set = fx_directory_attributes_read(&g_sd_media, directory, &attributes);
+    }
     (void)fx_directory_default_set(&g_sd_media, FX_NULL);
     g_sd_dl_list_valid = 0U;
-    return (set == FX_INVALID_PATH || set == FX_NOT_FOUND || set == FX_NOT_DIRECTORY)
-        ? SD_FILE_STATUS_END : SD_FILE_STATUS_IO_ERROR;
+    return (set == FX_NOT_FOUND || set == FX_NOT_DIRECTORY) ? SD_FILE_STATUS_END : SD_FILE_STATUS_IO_ERROR;
   }
   if (!g_sd_dl_list_valid || g_sd_dl_list_dir != request->dir || request->index < g_sd_dl_list_next) {
     g_sd_dl_list_valid = 1U; g_sd_dl_list_dir = request->dir; g_sd_dl_list_next = 0U; g_sd_dl_list_entry = 0U;
+    g_sd_dl_list_entries = 0U;
   }
+  g_sd_media.fx_media_default_path.fx_path_directory.fx_dir_entry_file_size = g_sd_dl_list_entries;
   CHAR *name = (CHAR *)block;
   for (uint32_t scanned = 0U; scanned < SD_DL_LIST_SCAN_PER_TURN; ++scanned) {
     UINT attributes = 0U, year, month, day, hour, minute, second;
@@ -1883,6 +1895,7 @@ static uint8_t sd_dl_list(const sd_file_request_t *request, uint8_t *block, uint
     *flags = sd_dl_name_is_open_log(path) ? SD_FILE_ENTRY_OPEN : 0U;
     break;
   }
+  g_sd_dl_list_entries = g_sd_media.fx_media_default_path.fx_path_directory.fx_dir_entry_file_size;
   (void)fx_directory_default_set(&g_sd_media, FX_NULL);
   /* A long skip continues on the station's retry; no turn scans unbounded. */
   if (result == SD_FILE_STATUS_IO_ERROR && g_sd_dl_list_valid) result = SD_FILE_STATUS_BUSY;

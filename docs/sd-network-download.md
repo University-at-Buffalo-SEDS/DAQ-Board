@@ -51,6 +51,11 @@ answers BAD_MESSAGE.
   (4 KiB) of a HASH. The read handle is a separate `FX_OPEN_FOR_READ` owner.
   It never writes, truncates or renames a file. Directory listing borrows the
   FileX default directory and restores the root within the same turn.
+  FileX's entry count of the folder is kept between the requests of one
+  listing. A file added while a listing runs normally still appears in it; if
+  the folder had to grow by a cluster, it can be missing until the next listing.
+  A missing directory ends that listing. If the card cannot be read, the board
+  returns an I/O error and the station can retry after it recovers.
 - The telemetry thread sends answers first, then DATA at the station's rate.
   It sends only when the router has no other queued work, or after a 25 ms
   gap. Frames are at least 2 ms apart.
