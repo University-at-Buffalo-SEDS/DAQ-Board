@@ -1,0 +1,28 @@
+\sheet{net}{DAQ Board / Network interfaces}{SEDSnet messages and routing}
+The \id{SD_CARD} endpoint handles the session clock and configuration. The \id{VALVE_PRESSURE_LOG} handler checks the sender, type and all four pressure records before admission. A busy queue can request retry. Malformed batches are counted and discarded.
+\begin{tbl}{L{16mm}Y L{29mm} L{26mm}r}
+\thd{Flow}&\thd{Selected local type}&\thd{Payload}&\thd{Delivery}&\thd{Priority}\\\midrule
+TX & \id{DAQ_KG1000_SELECTED} & f32[4] & Off & 16\\
+TX & \id{DAQ_LOADCELL_CHAMBER} & f32[3] & Off & 16\\
+TX & \id{KG1000} & f32[1] & Off & 16\\
+TX & \id{DAQ_KG50_SELECTED} & f32[2] & Off & 16\\
+TX & \id{KG50} & f32[1] & Off & 16\\
+TX & \id{DAQ_ADC_TEMPERATURE} & f32[1] & Off & 16\\
+TX & \id{DAQ_SDADC_VOLTAGES} & f32[6] & Off & 0\\
+TX & \id{DAQ_SAR_VOLTAGES} & f32[8] & Off & 0\\
+TX & \id{DAQ_CURRENT_SENSE} & f32[4] & Off & 0\\
+TX & \id{DAQ_POWER_MONITOR} & f32[4] & Off & 0\\
+RX & \id{VALVE_PRESSURE_SD_V1} & u8[44] & Unordered & 0\\
+RX & \id{DAQ_LOG_CLOCK} & u8[16] & Ordered & 16\\
+RX & \id{DAQ_KG50_INPUT} & u8[1] & Ordered & 16\\
+RX & \id{DAQ_KG1000_INPUT} & u8[1] & Ordered & 16\\
+TX & \id{DAQ_SD_HEALTH} & u32[8] & Off & 0\\
+TX & \id{DAQ_INPUT_HEALTH} & u32[28] & Off & 0\\
+TX & \id{BOARD_HEALTH} & u32[24] & Off & 0\\
+\end{tbl}
+{\sffamily\footnotesize TX sends and RX receives. Payloads use unsigned integers (u) or floats (f) with bit widths and element counts. Off is best effort. Unordered retries can arrive out of sequence. Ordered delivery can wait for an earlier acknowledgement. Priority is the schema value.\par}
+\topic{Packet path}
+FDCAN1 interrupts queue frames in a 64-entry ring. Telemetry reassembles packets and services discovery, subscriptions and queues. The CAN-FD link uses one frame through 64 serialized bytes and two through 128, including protocol overhead. Local acceptance precedes remote delivery.
+\topic{State and time}
+Input choices and calibration can persist. Record both source tags with the trace. The log clock carries a session ID and UTC close deadline as two little-endian 64-bit fields. DAQ maps a valid UTC deadline to local time.
+\evidence{\id{config/sedsnet.json}, \id{telemetry.c}, \id{can_bus.c}, \id{can_link.h}, \id{daq_calibration.c} and \id{daq_log_clock.c}.}

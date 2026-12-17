@@ -1,0 +1,66 @@
+\sheet{daq}{Fill system / DAQ-Board / STM32U585}{DAQ frame timing}
+TIM2 starts an MCP3564R frame every 1000 \(\mu\)s. Scan A takes one reading each from the selected KG1000 input and the chamber pressure transducer (PT). Scan B uses the remaining time for one slower measurement. The two fast channels are sequential within a scan. Their matching rate does not imply simultaneous conversion.
+\fig{frame}{Modelled conversion time in a 1~ms frame. Gaps include timing margin, readout, reconfiguration and settling. A late slot may be skipped.}
+\topic{Count the conversions over 100 frames}
+\begin{tbl}{L{43mm}rrY}
+\thd{MCP3564R input}&\thd{FILL / s}&\thd{LAUNCH / s}&\thd{Why the rates differ}\\\midrule
+KG1000 and chamber & 1000 each & 1000 each & Both appear every frame. Default P5 uses differential CH4--CH5. Chamber uses CH6.\\
+KG50 via AMP2 & 900 & 1000 & CH1 gets all available slow slots.\\
+KG50 via P6 & 860 & 960 & Differential CH2--CH3 gives up four slots per 100 frames to individual leg checks.\\
+P6 legs, when selected & 20 each & 20 each & Two CH2 and two CH3 readings in each 100~ms rotation.\\
+Converter die & 100 & 0 & FILL assigns frame 8 of each group numbered 0--9. LAUNCH releases that slot to KG50.\\
+\end{tbl}
+Choose one KG50 row. With P6 selected in FILL, the slow slot accounts for \(860+20+20+100=1000\) readings/s. Including scan A gives \textbf{3000 external conversions/s}. This assumes the default chamber input and no optional excitation channel.
+\topic{What changes between profiles}
+The default FILL profile uses oversampling ratios of 128 for scan A and 256 for the slow load cell. LAUNCH uses 256 and 64. TIM2 keeps the same frame period. The DAQ logging clock selects LAUNCH during the window and its 0.5~s pre-roll. A source selection restored from flash or received from the station can replace the startup selection of P5 and P6.
+\note{Time of a sample}{The driver subtracts half of one channel conversion time from its data-ready timestamp. This midpoint estimate keeps task wake-up delay out of the timestamp. The model budgets 872 microseconds in FILL and 971 in LAUNCH, including margins.}
+\evidence{\id{daq_acq_schedule.h} defines \id{daq_acq_fast_scan}, \id{daq_acq_slot_item} and the timing formulas. See \id{mcp3564r.c}, \id{daq_chamber_pressure.h}, \id{daq_thread.c} and \id{tests/test_acq_schedule.py}.}
+
+\sheet{daqwork}{Fill system / DAQ-Board / acquisition and storage}{DAQ workers and internal ADCs}
+The data-ready interrupt timestamps each converter result. SPI DMA completes the read and the driver queues it. The DAQ thread drains that queue every 2~ms. It can collect about six conversions per pass even though the worker runs only about 500 times per second.
+\fig{daq}{The acquisition worker feeds raw storage and live filtering independently. A full network slot can replace an older report without changing the raw queue.}
+\begin{tbl}{L{35mm}ccY}
+\taskhead
+DAQ & 5 & 32 & Drain, timestamp, filter, request the profile and read internal ADCs when due. Sleep for the remaining part of 2~ms.\\
+Analog reporting & 6 & 8 & Consume a three-block work pool and three-entry pointer queue. Offer auxiliary packets and optional SD snapshots.\\
+Live network & 6 & 8 & Check for a live slot and service DAC work. Sleep one tick.\\
+Telemetry & 6 & 32 & Service CAN, SEDSnet queues, discovery, time and health.\\
+Bench link & 6 & 3 & Optional ST-Link serial service. Poll at 2~ms active or 20~ms idle.\\
+SD writer & 7 & 8 & Consume queued batches and snapshots. Own file writes and wait for media I/O.\\
+\end{tbl}
+\topic{Internal conversions are polled}
+Every 100~ms, 14-bit ADC1 reads VREFINT, four SAR inputs, two current-sense inputs and two supply inputs. The 12-bit ADC4 adds four more SAR inputs and reads back active DAC outputs. In the launch window the supply path also runs on a 4~ms schedule, with VREFINT measured before the pair. Live power offers stay at 10~Hz.
+\note{Capacity versus rate}{The 128-entry ring holds about 42.7~ms at 3000 conversions/s. On overflow it discards the oldest entry. The 3500/s constant in \id{daq_rates.h} budgets 3000 external results plus 500 supply records. It sizes the 11-record batch.}
+\evidence{\id{daq_adc1.c}, \id{daq_adc4.c}, \id{daq_board.c}, \id{daq_thread.c}, \id{daq_bench_link.c}, \id{mcp3564r.c}, \id{sd_writer_thread.c} and \id{telemetry_thread.c}.}
+
+\sheet{daqlive}{Fill system / DAQ-Board / network scheduler}{How the DAQ chooses a live report}
+A bin holds consecutive samples from one interval. The fast channels take a running median of three and average the results in 20~ms bins. KG50 uses a median of five and 50~ms bins. A report carries the bin centre time. Each stream has one pending slot, so a new report can replace a waiting one.
+\fig{slots}{One decision per available slot. A delayed worker takes one turn and discards catch-up credit. An empty auxiliary turn can go unused.}
+\topic{What fits in a second}
+\begin{tbl}{L{40mm}L{29mm}Y}
+\thd{Source}&\thd{Nominal share}&\thd{Packing and units}\\\midrule
+Fast pair & 50 slots & P5 sends source 1, differential volts, chamber psig and connector volts. Missing pressure fields are NaN. AMP1 uses the paired type or a single voltage.\\
+KG50 & 20 slots & AMP2 sends a scalar voltage. P6 sends source 1 and differential volts. The station applies display calibration.\\
+SDADC and power & 8.6 each & Two shares each. Six external channel voltages, or two pin voltages plus supply V and A.\\
+Temperature, SAR and current & 4.3 each & One share each. Die temperature in Celsius, eight analog inputs in V, or two voltages and two currents.\\
+\end{tbl}
+The default budget is 100 opportunities/s. With 70 occupied by load-cell reports, the auxiliary weights sum to seven, so one share is \(30/7\) turns/s. These are long-run opportunities under steady input. Each auxiliary producer can offer 10/s. Discovery, heartbeat, SD traffic and acknowledgements use separate paths.
+\topic{Freshness matters}
+Unscanned inputs can appear as NaN in the six-field vector. External auxiliary values expire after 300~ms. Die temperature can be held for 2~s in FILL or 60~s in LAUNCH. A temperature packet during LAUNCH can therefore repeat an older reading. The driver consumes temperature codes as metadata for raw records.
+\evidence{\id{daq_rates.h}, \id{daq_network_config.h}, \id{daq_network_schedule.h}, \id{daq_thread.c} and \id{mcp3564r.c}. Compare \id{tests/test_network_rate.py}.}
+\sheet{storage}{Data design / SD media and capture clocks}{How a capture reaches the SD card}
+DAQ uses CSV rows with a format block. Read the board, firmware revision, schema, units and tick frequency from the file first. Select a sensor label before counting rows. A single file can mix high-rate samples, slower summaries, status and text.
+\begin{tbl}{L{43mm}Y}
+\thd{Record family}&\thd{What a row represents}\\\midrule
+DAQ converter & A raw code, raw voltage and the applicable calibrated value. The MCP3564R rows carry a 1~MHz tick clock. Temperature codes also update metadata. Supply rows use the millisecond scale.\\
+DAQ remote pressure & One of the four Valve samples. The sending board's time and sequence distinguish measurements from packet arrivals.\\
+\end{tbl}
+\topic{Which DAQ file receives a row?}
+\fig{storage}{Example with the session clock accepted 10~s before T0. Acceptance varies. File selection uses capture time when available, even for a batch that crosses a boundary.}
+The close deadline defines T0 plus 20~s. The code places the file opening at session acceptance, limited to the interval from T0 minus 15~s through T0. It anchors the deadline to local time. The higher-rate supply and LAUNCH profile request can begin up to 500~ms before the mapped opening if the clock is already known.
+
+When capture UTC is unavailable, DAQ uses the current receive-time route. A superseded file has a one-second grace period and waits for queued owners to release it. A completed session stays closed. The raw and regular pointer queues have 1024 entries each. Byte-pool capacity also limits retention. The nominal raw reserve is 800~ms.
+\note{Reading a log}{Subtract successive \id{uptime_ticks} for the same sensor and divide by \id{uptime_frequency_hz}. A 1000-tick gap at 1~MHz is 1~ms. Check file boundaries, clock validity and drop counters before interpreting a missing interval.}
+\topic{Remote pressure is a separate input}
+Each accepted 44-byte batch carries first-sample uptime and UTC in milliseconds, a starting sequence and four pairs of raw count and pressure in psi. A zero UTC field means the source clock was unavailable. Sample times advance in 4~ms steps. Check sequence continuity per sender before counting rows across a file change.
+\evidence{\id{sd_card.c} (\id{sd_update_open_locked}, \id{sd_capture_key_locked}), \id{sd_record_format.h}, \id{pressure_sd_wire.h}, \id{telemetry.c} and \id{tests/test_sd_log_lifecycle.py}.}

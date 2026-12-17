@@ -1,0 +1,16 @@
+\begin{tikzpicture}[x=.0125cm,y=1cm]
+\foreach \x in {0,200,400,600,800,1000}{
+ \draw[Rule,dashed] (\x,0.2)--(\x,-2.65);
+ \node[tag,anchor=south] at (\x,0.22) {\x};}
+\node[tag,anchor=east] at (-30,.43) {Time (\(\mu\)s)};
+\foreach \y/\lab/\a/\b/\c/\d/\ta/\tb in {0/FILL/384/436/820/872/384/384,-1.57/LAUNCH/768/832/928/971/768/96}{
+ \node[anchor=east,font=\sffamily\small\bfseries] at (-30,\y-.33) {\lab};
+ \fill[Rule!40] (0,\y) rectangle (1000,\y-.68);
+ \fill[Deep] (0,\y) rectangle (\a,\y-.68);
+ \fill[Sea] (\b,\y) rectangle (\c,\y-.68);
+ \node[text=white] at (\a/2,\y-.34) {\textbf{A}\quad \ta};
+ \node[text=white,font=\sffamily\footnotesize] at ({(\b+\c)/2},\y-.34) {\textbf{B}\,\tb};
+ \draw[Muted] (\b,\y-.68)--(\b,\y-.87);
+ \node[tag,anchor=north] at (\b,\y-.88) {B starts at \b};
+}
+\end{tikzpicture}

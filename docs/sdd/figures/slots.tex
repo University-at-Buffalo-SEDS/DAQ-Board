@@ -1,0 +1,12 @@
+\begin{tikzpicture}
+\node[testnode] (fast) at (-5.15,0) {Fast pair\\pending?};
+\node[testnode] (kg) at (0,0) {KG50\\pending?};
+\node[box,minimum width=4.2cm] (aux) at (5.25,0) {Pick next weighted\\auxiliary stream};
+\node[src,minimum width=3.8cm] (p) at (-5.15,-1.95) {Take fast bin};
+\node[src,minimum width=3.8cm] (k) at (0,-1.95) {Take KG50 bin};
+\node[src,minimum width=4.2cm] (s) at (5.25,-1.95) {Take if pending};
+\node[sinkbox,minimum width=6.9cm] (pub) at (0,-3.75) {Submit once with capture time};
+\draw[lead] (fast)--node[tag]{no}(kg);\draw[lead] (kg)--node[tag]{no}(aux);
+\draw[lead] (fast)--node[tag,right]{yes}(p);\draw[lead] (kg)--node[tag,right]{yes}(k);
+\draw[lead] (aux)--(s);\draw[lead] (p)|-(pub);\draw[lead] (k)--(pub);\draw[lead] (s)|-(pub);
+\end{tikzpicture}

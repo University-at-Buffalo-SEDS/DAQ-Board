@@ -1,0 +1,27 @@
+\phantomsection\label{guide}\pdfbookmark[0]{Rates and contents}{reading}
+\eyebrow{Fill system / Firmware reference}
+{\sffamily\bfseries\LARGE DAQ Board at a glance\par}
+DAQ digitizes load cells, chamber pressure and auxiliary analog signals. A raw record and a live value answer different questions. Start with the input selection and the active logging profile.
+\topic{Timing at a glance}
+\begin{tbl}{L{41mm}L{38mm}Y}
+\thd{Signal or service}&\thd{Nominal timing}&\thd{How to interpret it}\\\midrule
+KG1000 and chamber & 1 kHz per input & 50 paired reports/s from 20 ms bins\\
+KG50, P6 default & 860 / 960 Hz & FILL / LAUNCH. Two leg checks at 20 Hz each. Live differential at 20 Hz.\\
+KG50, AMP2 option & 900 / 1000 Hz & FILL / LAUNCH. Live scalar at 20 Hz.\\
+Die temperature & 100 / 0 Hz & New conversions only in FILL. Last value can persist in LAUNCH.\\
+ADC1 and ADC4 & 10 Hz regular & Supply pair also scheduled every 4 ms during the high-rate window.\\
+Live scheduler & 100 slots/s & Fast pair 50, KG50 20, auxiliaries share the remaining 30 when saturated.\\
+\end{tbl}
+\note{Reading the rates}{The default fast pair contributes 2000 conversions/s. The slow slot adds another 1000. A 50 Hz live trace is consistent with all 3000 conversions/s reaching the driver.}
+\topic{Contents}
+\begin{tbl}{L{38mm}Yr}
+\thd{Section}&\thd{Question}&\thd{Page}\\\midrule
+\nav{daq}{ADC schedule}{Which inputs fit into each 1 ms frame?}
+\nav{daqwork}{ThreadX tasks}{Who drains the ring and reads the internal ADCs?}
+\nav{daqlive}{Live filtering}{Which readings share a transmission slot?}
+\nav{storage}{SD capture}{Which file owns a sample near a clock boundary?}
+\nav{net}{SEDSnet}{Which messages enter or leave the board?}
+\nav{checks}{Diagnostics}{Which counters and tests isolate a gap?}
+\end{tbl}
+ThreadX runs at 1000 ticks/s. Lower priority numbers run first. Stack sizes are allocations. A sleep starts after the preceding work, so a loop can take longer than its sleep.
+\evidence{\id{DAQ-Board} at \id{7acd864bfaf7} on \id{dev}. Values are derived from this firmware revision. Hardware timing remains unmeasured.}

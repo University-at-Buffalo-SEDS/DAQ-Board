@@ -1,5 +1,7 @@
 # DAQ Board firmware
 
+**Firmware design** · [SDD (PDF)](docs/DAQ-Board-SDD.pdf) · [Editable source](docs/sdd/README.md) · [Overleaf ZIP](docs/DAQ-Board-SDD-Overleaf.zip)
+
 The DAQ Board targets the STM32U585 and samples fill-system instrumentation for
 publication over the SEDSNet CAN-FD network. The board uses rolling SEDSNet `main` and
 SEDS LaunchCore 3.0 (pinned commit), fetched by CMake without submodules.

@@ -1,0 +1,10 @@
+\begin{tikzpicture}[x=.39cm,y=1cm]
+\fill[Rule!45] (-16,0) rectangle (24,.85);
+\fill[Sea] (-10,0) rectangle (20,.85);
+\node at (-13,.43) {Regular};
+\node[text=white] at (5,.43) {\textbf{Launch file}};
+\node[font=\sffamily\footnotesize] at (22,.43) {Regular};
+\foreach \x/\lab in {-10/Acceptance at T0 minus 10 s,0/T0,20/Close at T0 plus 20 s}{
+ \draw[Muted,line width=.7pt] (\x,-.25)--(\x,.97);
+ \node[tag,anchor=north] at (\x,-.28) {\lab};}
+\end{tikzpicture}
