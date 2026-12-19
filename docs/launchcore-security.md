@@ -1,7 +1,7 @@
 # LaunchCore 3.0 security model
 
 DAQ-Board runs the SEDS LaunchCore 3.0 security model (LaunchCore
-3.3.0, `32f52fa`, pinned in `cmake/launchcore_stm32.cmake`): the bootloader checks an Ed25519
+4.0.0, `69fe9be`, pinned in `cmake/launchcore_stm32.cmake`): the bootloader checks an Ed25519
 signature on every application image it installs or boots, and trusts only
 the team signing key. LaunchCore's own documents describe the model in full:
 `docs/security_model.md`, `docs/key_management.md`, `docs/provisioning.md`
@@ -145,6 +145,31 @@ the bootloader rejected Slot A. Three changes, on every LaunchCore board:
   other page holds the previous record), but the bootloader could not commit.
 - **Size:** the Release flight bootloader (signing, HASH peripheral) is 22,620 B of 32,768 (was 22,056 B); the simulator build (software SHA-256) is 22,136 B (was 21,572 B).
 - **Recovery:** when nothing can boot, it has no recovery link; it stays in the bootloader (it never returns from `main()` into the startup idle loop any more), feeds the watchdog so a running IWDG does not turn the fault into a reset loop that rewrites metadata on every boot, and keeps its pins in their reset state. There is no status LED in the bootloader. Reflash over SWD (or the ROM DFU loader with BOOT0). LaunchCore does not jump into the ROM bootloader itself: that loader drives communication pins (USART, FDCAN, SPI, I2C, USB) that a flight board may also wire to outputs.
+
+## LaunchCore 4: one bootloader, version 2
+
+LaunchCore 4.0.0 makes two bootloader copies behind a never-updated first
+stage the default (`docs/two_bootloader_copies.md` in the LaunchCore
+checkout). This board stays on one bootloader for now:
+`Bootloader/board_launchcore_config.h` (`LAUNCHCORE_CONFIG_FILE`, compiled
+into the bootloader and the application) sets
+`LAUNCHCORE_BOOTLOADER_COPIES 0`.
+
+- **The chip has room, the layout does not.** The STM32U585 has the flash
+  (slot A is half full: 954,416 B of 1,899,520) and the SRAM, but slot A starts
+  right after the 32 KiB bootloader region. A first stage and two copies would
+  move slot A, which needs a wired re-flash of every DAQ board, and the U5
+  first stage has not yet run on hardware.
+- **No over-the-air path for a bootloader.** The application has the delta
+  receiver (`Core/Src/ota_stream.c`), which carries application images only,
+  so a second copy could not be updated over the air. Two copies only pay off
+  together with a receiver that carries bootloaders.
+
+The same file sets `LAUNCHCORE_BOOTLOADER_VERSION 2u` (boards built before
+LaunchCore 4 run the default, 1). Raise it with every bootloader release.
+LaunchCore 3.4/3.5 (G4 thermal driver, LCRP thermal hold) do not apply here.
+Release sizes with 4.0.0: signing bootloader 22,716 B of 32,768 (10,052 B
+spare), no-sign 11,676 B.
 
 ## Hardware checks before flight (HITL)
 

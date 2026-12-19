@@ -21,7 +21,7 @@ if(NOT DEFINED SEDS_DEPS_DIR)
     set(SEDS_DEPS_DIR "${CMAKE_SOURCE_DIR}/.deps" CACHE PATH
         "Persistent cache of fetched dependency sources (SEDSnet, LaunchCore)")
 endif()
-set(_launchcore_tag 32f52fafe88bad91f0884d6c53d6cfe482ee433a)
+set(_launchcore_tag 69fe9be82cec8ddd6e66264106b77365d0d78ae1)
 set(_launchcore_cache "${SEDS_DEPS_DIR}/launchcore-${_launchcore_tag}")
 if(NOT FETCHCONTENT_SOURCE_DIR_SEDSLAUNCHCORE AND EXISTS "${_launchcore_cache}/cmake/launchcore_stm32.cmake")
     set(FETCHCONTENT_SOURCE_DIR_SEDSLAUNCHCORE "${_launchcore_cache}")
@@ -29,7 +29,7 @@ endif()
 FetchContent_Declare(
     sedslaunchcore
     GIT_REPOSITORY https://github.com/University-at-Buffalo-SEDS/SEDSLaunchCore.git
-    GIT_TAG 32f52fafe88bad91f0884d6c53d6cfe482ee433a
+    GIT_TAG 69fe9be82cec8ddd6e66264106b77365d0d78ae1
     SOURCE_DIR "${_launchcore_cache}"
     GIT_SHALLOW FALSE
 )
@@ -158,7 +158,8 @@ if(DEFINED LAUNCHCORE_DELTA_SIZE)
         "${sedslaunchcore_SOURCE_DIR}/bootloader/include"
         "${sedslaunchcore_SOURCE_DIR}/update_lib/include")
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
-        LAUNCHCORE_SIGNING=${_launchcore_signing_value})
+        LAUNCHCORE_SIGNING=${_launchcore_signing_value}
+        "LAUNCHCORE_CONFIG_FILE=\"board_launchcore_config.h\"")
 endif()
 
 set(_launchcore_core_sources
@@ -216,9 +217,12 @@ target_include_directories(${LAUNCHCORE_BOOTLOADER_TARGET} PRIVATE
     "${LAUNCHCORE_HAL_INCLUDE_DIR}"
     "${sedslaunchcore_SOURCE_DIR}/bootloader/include"
 )
+# Bootloader/board_launchcore_config.h: the LaunchCore options the bootloader
+# and the application share (bootloader version, single bootloader copy).
 target_compile_definitions(${LAUNCHCORE_BOOTLOADER_TARGET} PRIVATE
     USE_HAL_DRIVER
     ${LAUNCHCORE_DEVICE_DEFINE}
+    "LAUNCHCORE_CONFIG_FILE=\"board_launchcore_config.h\""
 )
 if(LAUNCHCORE_SIGNING)
     launchcore_enable_signing(TARGET ${LAUNCHCORE_BOOTLOADER_TARGET}
