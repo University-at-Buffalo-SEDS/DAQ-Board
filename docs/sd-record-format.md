@@ -103,6 +103,57 @@ sample rate. Compare sequences within their own log stream. Raw DAQ records assi
 while serializing. Loss before serialization must be checked with the queue,
 acquisition and storage counters as well as sequence gaps.
 
+### Finding holes (station merge)
+
+The DAQ SD file is the full-rate copy of the load cells and the chamber PT;
+the network rows are decimated. A reader that merges both can find and
+measure every SD hole from the file alone:
+
+- **Raw stream** (every ADC record: `kg1000_v`, `kg1000_p5_v`, `kg50_v`,
+  `kg50_p6_v`, `chamber_pressure_v`, `excitation_v`, `mcp3564r_chN_v`,
+  `input_voltage_v`, `input_current_a`, `vdda_v`): one `record_sequence`
+  counter per boot, assigned in capture order at acquisition, before the SD
+  queue, consecutive across all of these sensors, modulo 2^32. The writer
+  writes raw rows in that order. A raw record lost anywhere between
+  acquisition and the card leaves a gap: `missing = next - previous - 1`
+  (mod 2^32) between consecutive raw rows. The DAQ counts the same loss by
+  cause in `DAQ_SD_WRITE_STATS` (`docs/sd-write-path.md`).
+- **File boundaries are not holes.** The raw run continues across files of
+  one boot: session file, launch file (`/LAUNCH`), next session file, and the
+  3 GiB parts. The switch falls between two consecutive sequence numbers, so
+  compare the last raw sequence of one file with the first of the next.
+- **Which sensors a gap hit.** A gap counts records of all raw sensors
+  together. Under backlog the DAQ sheds optional channels first
+  (`mcp3564r_chN_v`, `excitation_v`): a gap can then hold only those, while
+  the load cells, chamber PT and supply continue at full rate. Measure a
+  hole per sensor from that sensor's own rows on both sides, with
+  `uptime_ticks / uptime_frequency_hz` (microseconds for MCP3564R records).
+  Expected spacing: `kg1000_v`/`kg1000_p5_v` and `chamber_pressure_v` 1 ms;
+  the selected `kg50_p6_v`/`kg50_v` 1 ms, with a 2 ms step wherever an
+  auxiliary conversion takes its slot (about 40 per second);
+  `input_voltage_v`/`input_current_a` 4 ms in the launch window, else
+  100 ms. `vdda_v` is written on a 5 mV
+  change or every 100 ms, so its spacing is never a hole.
+- **Holes without a gap.** A conversion that never became a record (the
+  MCP3564R queue overran: `BOARD_HEALTH` word 22 and the frame-engine
+  counters in `DAQ_INPUT_HEALTH`) has no sequence number. It shows only as
+  a longer spacing of that sensor.
+- **Time.** Use `uptime_ticks` for order and intervals inside one boot.
+  `timestamp_ms` is network UTC when `time_source` is `network`; about 0.7 %
+  of raw rows are 1-2 ms earlier than the row before, and a network time
+  step moves it. Align with network rows by `timestamp_ms`, never by file
+  position.
+- **VB pressure** (`valve_pressure_psi`): its own `record_sequence`, the VB's
+  sample counter (4 ms period, VB-side queue drops included). Batches of four
+  arrive over SEDSnet; a retried batch can land up to about 60 rows late, so
+  sort by sequence first. A gap is VB data that never reached the DAQ: the
+  DAQ refuses a batch only while its queue is full, and the VB then resends
+  it (`DAQ_SD_WRITE_STATS` word 8 counts refusals, not losses).
+- **Scalar rows** (`value` quoted: `analog_in_N_v`, `isense*`, `kg*_window_*`
+  and the other 100 ms rows) share a 64-bit counter assigned when serializing.
+  A refused optional row does not always consume a number, so use their
+  100 ms spacing and the row counters in `DAQ_SD_WRITE_STATS`, not the gaps.
+
 DAQ raw rows populate ADC code and raw/calibrated values. Their
 `adc_temperature_c`/`adc_temperature_code` columns are written when the die
 temperature changes, when the writer switches between the session and launch
