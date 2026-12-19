@@ -960,7 +960,7 @@ def run_network_simulation(
                     # Unsynchronized firmware retries at 500 ms without blocking
                     # its router loop; seven emulated MCUs advance slowly.
                     "GS_SIM_CONTROL_STEP_MS": "250",
-                    "GS_SIM_VALVE_ROUTE_SETTLE_MS": "1000",
+                    "GS_SIM_VALVE_ROUTE_SETTLE_MS": "3000",
                     # Bounds are measured using GroundStation's simulator-
                     # normalized router clock, not slow host wall time.
                     "GS_SIM_DISCOVERY_MAX_LATENCY_MS": "10000",
