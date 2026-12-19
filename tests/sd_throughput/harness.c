@@ -17,8 +17,28 @@
 #include <stdlib.h>
 #include <sys/mman.h>
 
+/* Writes FileX issues inside fx_media_flush (FAT copies, FSINFO, directory
+ * entry) are the f_sync metadata writes; SYNC_STALL_* adds card busy time to
+ * each of them. */
+#include "fx_api.h"
+static uint8_t g_in_sync;
+static UINT harness_media_flush(FX_MEDIA *media);
+#undef fx_media_flush
+#define fx_media_flush harness_media_flush
 #include "sd_card.c"
 #include "sd_storage_io.c"
+#undef fx_media_flush
+static UINT harness_media_flush(FX_MEDIA *media)
+{
+  g_in_sync = 1U;
+#ifdef FX_DISABLE_ERROR_CHECKING
+  const UINT status = _fx_media_flush(media);
+#else
+  const UINT status = _fxe_media_flush(media);
+#endif
+  g_in_sync = 0U;
+  return status;
+}
 
 #ifndef OFFER_RAW_HZ
 #define OFFER_RAW_HZ 2410U
@@ -59,6 +79,34 @@
 #ifndef WRITER_CPU_SHARE_PCT
 #define WRITER_CPU_SHARE_PCT 70U
 #endif
+/* Extra card busy time for each f_sync metadata write, uniformly spread over
+ * [SYNC_STALL_MIN_MS, SYNC_STALL_MAX_MS] (0 = none). */
+#ifndef SYNC_STALL_MIN_MS
+#define SYNC_STALL_MIN_MS 0U
+#endif
+#ifndef SYNC_STALL_MAX_MS
+#define SYNC_STALL_MAX_MS SYNC_STALL_MIN_MS
+#endif
+/* Per-transfer firmware overhead (thread wake-ups, CMD13 polls, IRQ hand-off)
+ * charged on every read and write command. */
+#ifndef IO_OVERHEAD_US
+#define IO_OVERHEAD_US 0U
+#endif
+/* Files already in /NO_UTC (one per earlier boot) before this boot's file is
+ * created. Each is a real FileX long-name entry, as the firmware creates. */
+#ifndef PREPOPULATE_FILES
+#define PREPOPULATE_FILES 0U
+#endif
+/* 1: acquisition offers records from power-up, before the card is mounted
+ * and the first file is open (the firmware's boot order). 0: the measured
+ * load starts once the first file is open. */
+#ifndef BOOT_LOAD
+#define BOOT_LOAD 0U
+#endif
+/* Card identification time inside HAL_SD_Init (ACMD41 power-up loop). */
+#ifndef CARD_INIT_MS
+#define CARD_INIT_MS 0U
+#endif
 #define CARD_SECTORS (UINT64_C(4) * 1024U * 1024U * 1024U / 512U)
 
 TX_THREAD sd_writer_thread;
@@ -75,7 +123,10 @@ static uint8_t *g_card;
 static uint64_t g_xfer_end_us, g_busy_until_us, g_next_stall_us;
 static uint8_t g_xfer_pending, g_xfer_write;
 static uint32_t g_cmd_writes, g_cmd_reads, g_sectors_written, g_stalls;
-static uint32_t g_write_hist[8]; /* sectors per write command: 1,2-7,8,9-15,16-31,32-63,64-127,128+ */
+static uint32_t g_write_hist[8];
+static uint64_t g_sync_seed = 1U;
+static uint32_t g_sync_stalls;
+static uint64_t g_log_open_us; /* sectors per write command: 1,2-7,8,9-15,16-31,32-63,64-127,128+ */
 
 /* Producers */
 static uint64_t g_next_raw_us, g_next_scalar_us, g_raw_offered, g_scalar_offered, g_raw_seq;
@@ -192,6 +243,7 @@ UINT tx_event_flags_get(TX_EVENT_FLAGS_GROUP *g, ULONG requested, UINT option, U
 /* ---- SD card ---- */
 HAL_StatusTypeDef HAL_SD_Init(SD_HandleTypeDef *h)
 {
+  if (CARD_INIT_MS) advance((uint64_t)CARD_INIT_MS * 1000U);
   h->Instance = &g_sdmmc; h->State = HAL_SD_STATE_READY; h->ErrorCode = 0U;
   h->SdCard.LogBlockNbr = (uint32_t)CARD_SECTORS; h->SdCard.LogBlockSize = 512U;
   h->CID[0] = 0x1234U;
@@ -214,8 +266,14 @@ HAL_StatusTypeDef HAL_SD_WriteBlocks_DMA(SD_HandleTypeDef *h, uint8_t *data, uin
   (void)h;
   if ((uint64_t)sector + count > CARD_SECTORS || g_xfer_pending) return HAL_ERROR;
   memcpy(g_card + (uint64_t)sector * 512U, data, (size_t)count * 512U);
-  g_xfer_end_us = g_now_us + CMD_US + (uint64_t)count * 512U / BUS_BYTES_PER_US;
+  g_xfer_end_us = g_now_us + CMD_US + IO_OVERHEAD_US + (uint64_t)count * 512U / BUS_BYTES_PER_US;
   uint64_t busy = PROG_FIXED_US + (uint64_t)count * 512U / PROG_BYTES_PER_US;
+  if (g_in_sync && SYNC_STALL_MAX_MS) {
+    g_sync_seed = g_sync_seed * 6364136223846793005ULL + 1442695040888963407ULL;
+    const uint32_t spread = SYNC_STALL_MAX_MS - SYNC_STALL_MIN_MS + 1U;
+    const uint32_t ms = SYNC_STALL_MIN_MS + (uint32_t)((g_sync_seed >> 33) % spread);
+    busy += (uint64_t)ms * 1000U; ++g_sync_stalls;
+  }
   if (g_next_stall_us && g_now_us >= g_next_stall_us) {
     busy += (uint64_t)STALL_MS * 1000U; ++g_stalls;
     g_next_stall_us += (uint64_t)STALL_PERIOD_MS * 1000U;
@@ -230,7 +288,7 @@ HAL_StatusTypeDef HAL_SD_ReadBlocks_DMA(SD_HandleTypeDef *h, uint8_t *data, uint
   (void)h;
   if ((uint64_t)sector + count > CARD_SECTORS || g_xfer_pending) return HAL_ERROR;
   memcpy(data, g_card + (uint64_t)sector * 512U, (size_t)count * 512U);
-  g_xfer_end_us = g_now_us + CMD_US + (uint64_t)count * 512U / BUS_BYTES_PER_US;
+  g_xfer_end_us = g_now_us + CMD_US + IO_OVERHEAD_US + (uint64_t)count * 512U / BUS_BYTES_PER_US;
   g_xfer_pending = 1U; g_xfer_write = 0U; ++g_cmd_reads;
   return HAL_OK;
 }
@@ -350,6 +408,16 @@ static uint32_t g_raw_dropped0, g_line_dropped0, g_raw_enq0, g_drain_flush;
 static uint64_t g_drained_us;
 static void maybe_start(void)
 {
+  if (!g_log_open_us && g_sd_regular_log.open) g_log_open_us = g_now_us ? g_now_us : 1U;
+  if (BOOT_LOAD && !g_offer_start_us) {
+    /* Power-up: acquisition runs before the card is mounted. */
+    g_offer_start_us = g_now_us ? g_now_us : 1U;
+    g_offer_stop_us = g_offer_start_us + (uint64_t)RUN_MS * 1000U;
+    g_next_raw_us = g_next_scalar_us = g_offer_start_us;
+    if (!OFFER_SCALAR_HZ) g_next_scalar_us = UINT64_MAX;
+    if (STALL_MS) g_next_stall_us = g_offer_start_us + (uint64_t)STALL_PERIOD_MS * 1000U / 2U;
+    g_warmup_sent = 1U;
+  }
   /* Warm-up: one row opens the session file (and, on this freshly formatted
    * card, creates its directory: a one-time 64-sector cluster clear). The
    * measured load starts once that file is open, as on a provisioned card. */
@@ -377,12 +445,51 @@ static void maybe_start(void)
   }
 }
 
+/* Provision the card before power-up, as an earlier boot left it: the same
+ * format parameters as sd_format_and_mark, the marker, the volume label and
+ * PREPOPULATE_FILES earlier boot files in /NO_UTC. Instant (no virtual time). */
+static VOID setup_driver(FX_MEDIA *media)
+{
+  const uint64_t sector = (uint64_t)media->fx_media_driver_logical_sector + media->fx_media_hidden_sectors;
+  const size_t bytes = (size_t)media->fx_media_driver_sectors * 512U;
+  media->fx_media_driver_status = FX_SUCCESS;
+  switch (media->fx_media_driver_request) {
+    case FX_DRIVER_READ: memcpy(media->fx_media_driver_buffer, g_card + sector * 512U, bytes); break;
+    case FX_DRIVER_WRITE: memcpy(g_card + sector * 512U, media->fx_media_driver_buffer, bytes); break;
+    case FX_DRIVER_BOOT_READ: memcpy(media->fx_media_driver_buffer, g_card, 512U); break;
+    case FX_DRIVER_BOOT_WRITE: memcpy(g_card, media->fx_media_driver_buffer, 512U); break;
+    default: break;
+  }
+}
+static int provision_card(unsigned files)
+{
+  static FX_MEDIA media; static UCHAR cache[8U * 512U]; FX_FILE file;
+  static const char marker[] = "SEDS DAQ FAT volume v1\r\n";
+  fx_system_initialize();
+  if (fx_media_format(&media, setup_driver, FX_NULL, cache, sizeof cache, "SEDS_DAQ", 2U, 512U, 0U,
+                      (ULONG)CARD_SECTORS, 512U, 64U, 255U, 63U) != FX_SUCCESS ||
+      fx_media_open(&media, "setup", setup_driver, FX_NULL, cache, sizeof cache) != FX_SUCCESS ||
+      fx_media_volume_set(&media, "SEDS_DAQ") != FX_SUCCESS ||
+      fx_file_create(&media, SD_PROVISION_MARKER) != FX_SUCCESS ||
+      fx_file_open(&media, &file, SD_PROVISION_MARKER, FX_OPEN_FOR_WRITE) != FX_SUCCESS ||
+      fx_file_write(&file, (VOID *)marker, sizeof marker - 1U) != FX_SUCCESS ||
+      fx_file_close(&file) != FX_SUCCESS) return -1;
+  if (files && fx_directory_create(&media, "/NO_UTC") != FX_SUCCESS) return -1;
+  for (unsigned i = 0U; i < files; ++i) {
+    char name[64];
+    snprintf(name, sizeof name, "/NO_UTC/DAQ_%u_000.CSV", 1500U + i * 7U);
+    if (fx_file_create(&media, name) != FX_SUCCESS) return -1;
+  }
+  return fx_media_close(&media) == FX_SUCCESS ? 0 : -1;
+}
+
 int main(void)
 {
   g_card = mmap(NULL, (size_t)(CARD_SECTORS * 512U), PROT_READ | PROT_WRITE,
                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
   if (g_card == MAP_FAILED) return 2;
   hsd1.Instance = &g_sdmmc;
+  if ((BOOT_LOAD || PREPOPULATE_FILES) && provision_card(PREPOPULATE_FILES) != 0) return 4;
   g_end_us = (uint64_t)(RUN_MS + 60000U) * 1000U;
   if (sd_card_init(NULL) != TX_SUCCESS) return 3;
   const int phase = setjmp(g_stop);
@@ -405,6 +512,25 @@ int main(void)
          g_sd_raw_slots_peak, g_sd_raw_pool.tx_block_pool_total, g_stalls, g_sd_max_write_ms,
          g_sd_max_flush_ms, g_sd_flush_count);
   printf("raw_backlog_peak=%u optional_admit_limit=%u\n", g_backlog_peak, (unsigned)SD_OPTIONAL_RAW_ADMIT_LIMIT);
+#ifdef SD_WRITE_STATS_VERSION
+  {
+    uint32_t w[SD_WRITE_STATS_WORDS]; sd_card_write_stats_snapshot(w);
+    printf("drop_not_ready=%u drop_pool_full=%u drop_queue_full=%u drop_optional_shed=%u drop_unformattable=%u "
+           "rows_required_dropped=%u rows_optional_dropped=%u syncs=%u syncs_deferred=%u "
+           "write_max_ms=%u sync_max_ms=%u open_max_ms=%u backlog_peak=%u\n",
+           w[SD_WS_RAW_NOT_READY], w[SD_WS_RAW_POOL_FULL], w[SD_WS_RAW_QUEUE_FULL], w[SD_WS_RAW_OPTIONAL_SHED],
+           w[SD_WS_RAW_UNFORMATTABLE], w[SD_WS_ROWS_REQUIRED_DROPPED], w[SD_WS_ROWS_OPTIONAL_DROPPED],
+           w[SD_WS_SYNCS], w[SD_WS_SYNCS_DEFERRED], w[SD_WS_WRITE_MAX_MS], w[SD_WS_SYNC_MAX_MS],
+           w[SD_WS_OPEN_MAX_MS], w[SD_WS_RAW_BACKLOG_PEAK]);
+    printf("write_hist_ms=%u,%u,%u,%u,%u,%u sync_hist_ms=%u,%u,%u,%u,%u,%u\n",
+           w[SD_WS_WRITE_HIST], w[SD_WS_WRITE_HIST + 1], w[SD_WS_WRITE_HIST + 2], w[SD_WS_WRITE_HIST + 3],
+           w[SD_WS_WRITE_HIST + 4], w[SD_WS_WRITE_HIST + 5], w[SD_WS_SYNC_HIST], w[SD_WS_SYNC_HIST + 1],
+           w[SD_WS_SYNC_HIST + 2], w[SD_WS_SYNC_HIST + 3], w[SD_WS_SYNC_HIST + 4], w[SD_WS_SYNC_HIST + 5]);
+    printf("mount_ms=%u ready_uptime_ms=%u lost_unmounted=%u\n",
+           w[SD_WS_MOUNT_MS], w[SD_WS_READY_UPTIME_MS], w[SD_WS_RAW_LOST_UNMOUNTED]);
+  }
+#endif
+  printf("boot_log_open_ms=%.1f sync_stalls=%u\n", g_log_open_us ? (g_log_open_us - (BOOT_LOAD ? g_offer_start_us : 0U)) / 1000.0 : -1.0, g_sync_stalls);
   printf("cmd_writes=%u cmd_reads=%u sectors_written=%u sectors_per_write=%.1f\n", g_cmd_writes, g_cmd_reads,
          g_sectors_written, g_cmd_writes ? (double)g_sectors_written / g_cmd_writes : 0.0);
   printf("write_hist=%u,%u,%u,%u,%u,%u,%u,%u\n", g_write_hist[0], g_write_hist[1], g_write_hist[2],

@@ -121,6 +121,8 @@ static unsigned sd_storage_io_requires_reinit(void){return reinit;}
 static _Alignas(32) UCHAR g_sd_transfer_buffer[8*512];
 static UCHAR disk[80*512];
 static unsigned calls, fail_call;
+static unsigned wait_result;
+static UINT sd_storage_io_wait_ready(void){++calls;return wait_result;}
 #define SD_STORAGE_IO_MAX_SECTORS 64U
 static uint8_t sd_storage_io_dma_capable(const void *b, ULONG n) {
   return b && !((uintptr_t)b & 31U) && n && n <= SD_STORAGE_IO_MAX_SECTORS;
@@ -162,6 +164,13 @@ int main(void) {
   assert(sd_hal_read(output,2,1)==FX_IO_ERROR && !g_sd_ready);
   g_sd_ready=1; calls=0;
   assert(sd_hal_write(input,2,1)==FX_IO_ERROR && !g_sd_ready);
+  /* A sync waits for the card; a card that needs re-initialization stops logging. */
+  g_sd_ready=1; calls=0; reinit=0; wait_result=FX_SUCCESS;
+  assert(sd_hal_wait_ready()==FX_SUCCESS && calls==1 && g_sd_ready);
+  wait_result=FX_IO_ERROR;
+  assert(sd_hal_wait_ready()==FX_IO_ERROR && calls==2 && g_sd_ready);
+  reinit=1;
+  assert(sd_hal_wait_ready()==FX_IO_ERROR && calls==3 && !g_sd_ready);
 
 }
 '''

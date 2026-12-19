@@ -177,6 +177,43 @@ class SdThroughputTest(unittest.TestCase):
                                         PROG_FIXED_US=latency_us)
                 self.assert_no_loss(result)
 
+    def test_slow_metadata_syncs_lose_no_protected_record(self):
+        # A card that holds each single-sector metadata write of a sync (FAT
+        # copies, FSINFO, directory entries) busy for 100-250 ms makes a sync
+        # last over a second. At the session (2930/s) and launch-window
+        # (3640/s) rates only optional channels may be shed, by the existing
+        # backlog rule; load cells, chamber PT and supply lose nothing, and
+        # DAQ_SD_WRITE_STATS gives each lost record exactly one cause.
+        for rate in (2930, 3640):
+            with self.subTest(raw_per_s=rate):
+                result = self.run_model(OFFER_RAW_HZ=rate, STALL_MS=0,
+                                        SYNC_STALL_MIN_MS=100, SYNC_STALL_MAX_MS=250)
+                text = result['text']
+                self.assertEqual((result['drained'], result['write_errors'], result['verify']), (1, 0, 0), text)
+                self.assertEqual((result['drop_pool_full'], result['drop_queue_full'],
+                                  result['drop_not_ready']), (0, 0, 0), text)
+                self.assertEqual(result['raw_dropped'], result['drop_optional_shed'], text)
+                self.assertEqual(result['essential_telemetry_dropped'], 0, text)
+                self.assertEqual(result['file_raw_rows'], result['accepted_raw'], text)
+                hist = [int(v) for v in result['sync_hist_ms'].split(',')]
+                self.assertGreater(hist[5], 0, text)
+                self.assertGreaterEqual(result['sync_max_ms'], 250, text)
+
+    def test_card_ready_late_after_boot(self):
+        # Records are offered from power-up and the card takes a second to
+        # initialize: the raw pool rides it out, protected channels lose
+        # nothing, and the stats report the mount and ready times.
+        result = self.run_model(OFFER_RAW_HZ=2930, STALL_MS=0, BOOT_LOAD=1, CARD_INIT_MS=1000,
+                                IO_OVERHEAD_US=300, RUN_MS=10000)
+        text = result['text']
+        self.assertEqual((result['drained'], result['write_errors'], result['verify']), (1, 0, 0), text)
+        self.assertEqual((result['drop_pool_full'], result['drop_queue_full'], result['lost_unmounted']),
+                         (0, 0, 0), text)
+        self.assertEqual(result['raw_dropped'], result['drop_optional_shed'], text)
+        self.assertGreaterEqual(result['mount_ms'], 1000, text)
+        self.assertGreaterEqual(result['ready_uptime_ms'], 1000, text)
+        self.assertEqual(result['file_raw_rows'], result['accepted_raw'], text)
+
     def test_sustained_capacity_exceeds_margin(self):
         result = self.run_model(OFFER_RAW_HZ=12000, STALL_MS=0)
         print(f"SD model capacity at 6 ms/command: {result['written_raw_per_s']:.0f} raw records/s")

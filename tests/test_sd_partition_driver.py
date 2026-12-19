@@ -41,6 +41,8 @@ static UINT sd_hal_read(UCHAR *b, ULONG sector, ULONG count) {
 static UINT sd_hal_write(const UCHAR *b, ULONG sector, ULONG count) {
   (void)b; assert(count == 1U); last_sector=sector; ++writes; return FX_SUCCESS;
 }
+static unsigned waits, wait_result;
+static UINT sd_hal_wait_ready(void) { ++waits; return wait_result; }
 static UINT _fx_partition_offset_calculate(void *b, UINT p, ULONG *start, ULONG *size) {
   (void)b; assert(p == 0U); *start=partition; *size=10000; return FX_SUCCESS;
 }
@@ -66,6 +68,16 @@ int main(void) {
   media.fx_media_driver_request=FX_DRIVER_WRITE;
   sd_filex_driver(&media);
   assert(writes==3 && last_sector==2065U);
+  /* A sync (FileX flush) completes only once the card is ready. */
+  media.fx_media_driver_request=FX_DRIVER_FLUSH;
+  sd_filex_driver(&media);
+  assert(waits==1 && media.fx_media_driver_status==FX_SUCCESS);
+  wait_result=FX_IO_ERROR;
+  sd_filex_driver(&media);
+  assert(waits==2 && media.fx_media_driver_status==FX_IO_ERROR);
+  media.fx_media_driver_request=FX_DRIVER_UNINIT;
+  sd_filex_driver(&media);
+  assert(waits==2 && media.fx_media_driver_status==FX_SUCCESS);
 }
 """
         with tempfile.TemporaryDirectory() as tmp:

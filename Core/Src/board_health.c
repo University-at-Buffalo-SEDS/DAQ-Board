@@ -6,6 +6,7 @@
 #include "telemetry.h"
 #include "main.h"
 #include "sd_card.h"
+#include "sd_write_stats.h"
 #include "daq_input_faults.h"
 #include <stdint.h>
 #include <stdbool.h>
@@ -81,6 +82,11 @@ void board_health_poll(SedsRouter *router)
   if (!telemetry_router_enter()) { ++failures; return; }
   (void)seds_router_log_bytes_ex(router, SEDS_DT_DAQ_SD_HEALTH,
       (const uint8_t *)sd_words, sizeof(sd_words), NULL, true);
+  if (!telemetry_router_leave()) ++failures;
+  uint32_t stats_words[SD_WRITE_STATS_WORDS]; sd_card_write_stats_snapshot(stats_words);
+  if (!telemetry_router_enter()) { ++failures; return; }
+  (void)seds_router_log_bytes_ex(router, SEDS_DT_DAQ_SD_WRITE_STATS,
+      (const uint8_t *)stats_words, sizeof(stats_words), NULL, true);
   if (!telemetry_router_leave()) ++failures;
   uint32_t launch_words[7]; sd_card_launch_log_snapshot(launch_words);
   if (!telemetry_router_enter()) { ++failures; return; }

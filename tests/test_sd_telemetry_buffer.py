@@ -2,6 +2,7 @@ import pathlib
 import subprocess
 import tempfile
 import unittest
+from sd_cohort_fixture import WRITE_STATS, TICK_STUB
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -41,7 +42,7 @@ static UINT fx_file_write(FX_FILE *f, void *p, ULONG bytes) {
   if(fail) return FX_IO_ERROR;
   return 0;
 }
-''' + helpers + r'''
+''' + WRITE_STATS + TICK_STUB + helpers + r'''
 int main(void) {
   const char row[]="12345,12345,kg50_window_v,3.0,,,,local,,\r\n";
   for(unsigned i=0;i<400;++i) assert(sd_log_write(&g_log,row,sizeof(row)-1)==0);

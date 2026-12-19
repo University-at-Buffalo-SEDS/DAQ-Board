@@ -138,6 +138,12 @@ int main(void){
  for(unsigned i=0;i<4096;i++)assert(buffer[i]==(uint8_t)(10+i/512));
  assert(sleep_calls&&last_sleep>0);
  scenario=1;assert(sd_storage_io_write(buffer,10,8)==FX_SUCCESS&&g_sd_dma_writes==1);
+ /* A write returns at DATAEND, before the card finished programming; the
+  * caller owns its buffer again, and the next transfer or a sync waits. */
+ assert(!dma_owned&&!g_sd_io_active&&tick<program_until);
+ unsigned busy_sleeps=sleep_calls;assert(sd_storage_io_wait_ready()==FX_SUCCESS);
+ assert(tick>=program_until&&sleep_calls>busy_sleeps&&!g_sd_io_active);
+ assert(sd_storage_io_write(buffer,10,8)==FX_SUCCESS&&tick<program_until);
  scenario=2;unsigned before=hal_irq_calls;assert(sd_storage_io_read(buffer,20,1)==FX_SUCCESS&&hal_irq_calls==before);
  scenario=6;spurious=1;before=hal_irq_calls;
  assert(sd_storage_io_read(buffer,30,1)==FX_SUCCESS&&hal_irq_calls==before+2&&!dma_owned);
@@ -154,6 +160,14 @@ int main(void){
  assert(sd_storage_io_read(buffer,0,1)==FX_IO_ERROR&&start_calls==starts&&!dma_owned&&reset_calls==4);
  reinitialize();program_until=tick+10000;unsigned timeouts=g_sd_dma_timeouts;
  assert(sd_storage_io_read(buffer,0,1)==FX_IO_ERROR&&g_sd_dma_timeouts==timeouts+1&&!dma_owned);
+ /* A sync whose card never leaves busy, or reports an error, recovers; a
+  * reset card refuses until reinitialized, then a sync with nothing to wait
+  * for succeeds (an idle flush must not loop through re-initialization). */
+ reinitialize();program_until=tick+10000;timeouts=g_sd_dma_timeouts;unsigned resets=reset_calls;
+ assert(sd_storage_io_wait_ready()==FX_IO_ERROR&&g_sd_dma_timeouts==timeouts+1&&reset_calls==resets+1);
+ assert(sd_storage_io_requires_reinit()&&sd_storage_io_wait_ready()==FX_IO_ERROR&&reset_calls==resets+1);
+ reinitialize();assert(sd_storage_io_wait_ready()==FX_SUCCESS&&!sd_storage_io_requires_reinit()&&!g_sd_io_active);
+ ready_error=1;assert(sd_storage_io_wait_ready()==FX_IO_ERROR&&reset_calls==resets+2&&sd_storage_io_requires_reinit());
  reinitialize();scenario=1;
  for(unsigned sector=0;sector<24;sector+=8)assert(sd_storage_io_read(buffer+sector*512,sector,8)==FX_SUCCESS);
  for(unsigned i=0;i<sizeof(buffer);i++)assert(buffer[i]==(uint8_t)(i/512));

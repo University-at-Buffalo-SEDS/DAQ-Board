@@ -7,7 +7,11 @@
  * Storage waiting is asynchronous: no polling HAL completion runs in an ISR. */
 UINT sd_storage_io_init(void);
 UINT sd_storage_io_read(UCHAR *buffer, ULONG sector, ULONG count);
+/* A write returns when IDMA has sent the data; the card may still be busy
+ * programming it. The next transfer waits for that, as does wait_ready. */
 UINT sd_storage_io_write(const UCHAR *buffer, ULONG sector, ULONG count);
+/* Wait until the card has finished programming (TRAN): FX_DRIVER_FLUSH. */
+UINT sd_storage_io_wait_ready(void);
 void sd_storage_io_irq(void);
 uint8_t sd_storage_io_requires_reinit(void);
 /* One IDMA command moves at most this many sectors. */

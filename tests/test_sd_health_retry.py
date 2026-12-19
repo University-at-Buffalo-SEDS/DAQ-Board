@@ -6,6 +6,7 @@ import tempfile
 import unittest
 import os
 from test_sd_raw_queue import function
+from sd_cohort_fixture import WRITE_STATS
 from checked_router_fixture import checked_hooks
 from router_lifecycle_fixture import function as actual_function
 ROOT=Path(__file__).resolve().parents[1]
@@ -14,7 +15,7 @@ class SdHealthRetryTests(unittest.TestCase):
     def run_c(self, code):
         with tempfile.TemporaryDirectory() as d:
             exe=Path(d)/'sd-health'
-            compiled=subprocess.run(['cc','-std=c11','-O2','-Wall','-Wextra','-Werror',
+            compiled=subprocess.run(['cc','-std=c11','-O2','-Wall','-Wextra','-Werror','-I',str(Path(__file__).resolve().parents[1]/'Core/Inc'),
                 '-fsanitize=address,undefined','-x','c','-','-o',str(exe)],input=code,text=True,capture_output=True)
             self.assertEqual(compiled.returncode,0,compiled.stderr)
             subprocess.run([str(exe)],check=True)
@@ -51,7 +52,7 @@ static unsigned sd_storage_io_requires_reinit(void){return needs_reinit;}
 static uint8_t sd_storage_io_dma_capable(const void *b,ULONG n){(void)b;(void)n;return 0;}
 static unsigned g_sd_media,flush_result;
 static UINT fx_media_flush(unsigned *m){assert(!mask&&m==&g_sd_media);return flush_result;}
-'''
+'''+WRITE_STATS
         for name in ['sd_card_request_retry','sd_take_manual_retry','sd_complete_manual_retry','sd_progress_age','sd_card_health_snapshot','sd_hal_write','sd_media_flush']:
             code+=function(source,name)+'\n'
         code+=r'''

@@ -8,7 +8,7 @@ after land in the regular session files, each exactly once.
 from pathlib import Path
 import csv, io, subprocess, tempfile, unittest
 from test_pressure_sd_handoff import function
-from sd_cohort_fixture import pressure_cohort, route_epoch_support
+from sd_cohort_fixture import pressure_cohort, route_epoch_support, WRITE_STATS, TICK_STUB
 ROOT = Path(__file__).resolve().parents[1]
 
 FIXTURE = r'''
@@ -161,7 +161,7 @@ class PressureLaunchTests(unittest.TestCase):
         routing = routing.replace('static uint8_t g_sd_launch_flush_pending;', '')
         code = FIXTURE.replace('@routing@', 'static uint8_t g_sd_launch_flush_pending;\n' + routing + route_epoch_support(source))
         code = code.replace('@log_type@', source[source.index('typedef struct {\n  FX_FILE file;'):source.index('} sd_log_t;') + len('} sd_log_t;')])
-        code = code.replace('@writer@', source[source.index('static UINT sd_log_flush(sd_log_t *log)'):source.index('static UINT sd_marker_exists(void)')])
+        code = code.replace('@writer@', WRITE_STATS + TICK_STUB + source[source.index('static UINT sd_log_flush(sd_log_t *log)'):source.index('static UINT sd_marker_exists(void)')])
         declarations = source[source.index('typedef struct {\n  pressure_sd_batch_t batch;'):source.index('static TX_EVENT_FLAGS_GROUP g_sd_flags;')]
         declarations = declarations.replace('static ULONG g_sd_pressure_queue_storage[SD_PRESSURE_QUEUE_BATCHES * SD_PRESSURE_MESSAGE_WORDS];', '')
         cohort_begin = source.index('static struct { uint32_t current, old, cutoff, flags;')

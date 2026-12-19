@@ -12,11 +12,30 @@ def pressure_cohort(source):
         'sd_capture_old_locked','sd_capture_retain_locked','sd_card_capture_release','sd_card_capture_fault'))+'\n'
 
 
+# DAQ_SD_WRITE_STATS loss causes (sd_card.c); the mounted/unmounted split is
+# the production helper's business, this fixture counts the cause only.
+RAW_LOSS_STATS = r"""
+static volatile uint32_t g_sd_raw_not_ready_dropped,g_sd_raw_pool_full_dropped,g_sd_raw_queue_full_dropped,g_sd_raw_optional_shed;
+static void sd_raw_note_backlog(void){}
+static void sd_raw_note_lost(volatile uint32_t *cause,uint32_t lost){*cause+=lost;}
+"""
+
+# Write/sync latency and open-time statistics used by sd_log_flush,
+# sd_media_flush and sd_log_for_key; fixtures without HAL_GetTick add
+# TICK_STUB before them.
+WRITE_STATS = r"""
+#include "sd_write_stats.h"
+__attribute__((unused)) static volatile uint32_t g_sd_write_hist[SD_WRITE_STATS_BUCKETS],g_sd_sync_hist[SD_WRITE_STATS_BUCKETS];
+__attribute__((unused)) static volatile uint32_t g_sd_max_file_write_ms,g_sd_max_sync_ms,g_sd_max_open_ms;
+"""
+TICK_STUB = "static uint32_t HAL_GetTick(void){return 0U;}\n"
+
+
 def raw_enqueue(source):
     # Existing raw-queue cases always supply their immutable calibration. This
     # collaborator only supplies the unused current snapshot when no seal exists;
     # actual capture/retirement/cutover behavior is exercised in the producer suite.
-    return pressure_cohort(source)+"\ndaq_calibration_t daq_calibration_current(void){return (daq_calibration_t){0};}\nstatic uint64_t g_sd_raw_key_floor;\n"+'\n'.join(function(source,n) for n in (
+    return pressure_cohort(source)+"\ndaq_calibration_t daq_calibration_current(void){return (daq_calibration_t){0};}\nstatic uint64_t g_sd_raw_key_floor;\n"+RAW_LOSS_STATS+'\n'.join(function(source,n) for n in (
         'sd_card_capture_retain','sd_card_capture_begin','sd_raw_key_locked',
         'sd_card_enqueue_raw_adc_samples_captured_impl',
         'sd_card_enqueue_raw_adc_samples_captured','sd_card_enqueue_raw_adc_samples'))+'\n'
@@ -48,5 +67,6 @@ def ordinary_owner_fixture(code, source):
         marker='/* SOURCE_FUNCTION:'+legacy+' */'
         if marker not in code: continue
         dependencies='\n'.join(function(source,n) for n in (legacy+'_captured_impl',legacy+'_captured'))
+        if legacy=='sd_card_enqueue_raw_adc_samples': dependencies=RAW_LOSS_STATS+dependencies
         code=code.replace(marker,dependencies+'\n'+marker)
     return code

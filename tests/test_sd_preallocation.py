@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import unittest
 from test_sd_raw_queue import function
+from sd_cohort_fixture import WRITE_STATS
 ROOT=Path(__file__).resolve().parents[1]
 class SdPreallocationTests(unittest.TestCase):
     def test_reserve_preserves_logical_csv_size_and_fragmented_media_fallback(self):
@@ -97,7 +98,7 @@ static UINT fx_file_write(FX_FILE *file,VOID *bytes,ULONG length){
  assert(length<=sizeof(saved));memcpy(saved,bytes,length);
  file->fx_file_current_file_offset+=length;file->fx_file_current_file_size=file->fx_file_current_file_offset;return FX_SUCCESS;
 }
-""" + function(source, 'sd_log_flush') + r"""
+""" + WRITE_STATS + function(source, 'sd_log_flush') + r"""
 int main(void){
  assert(DAQ_SD_PREALLOCATE_ENABLE==0);
  assert(sd_prepare_file_space(&g_launch,123)==FX_SUCCESS);

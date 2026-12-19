@@ -91,10 +91,82 @@ writer's output for the same records:
 The interleaving of raw rows and loadcell rows follows writer scheduling,
 exactly as before.
 
+## Drops after the fire (2026-12)
+
+The 12-13 recording holds 146 DAQ `BOARD_HEALTH` reports. The SD drop
+counter (word 18) was 7717 in the first report, at DAQ uptime 1425 s, and
+did not change for the rest of the recording, launch window included
+(2930 raw records/s, about 3640/s in the launch window). Enqueued equals
+written in every report, with no write errors and one card initialization.
+The launch file has no `record_sequence` gap in the raw stream; its only
+holes are in `valve_pressure_psi`, VB data that never reached the DAQ over
+the network. The 7717 records were lost in the first 24 minutes of that
+boot, before the recording started. The station shows the counter since
+boot, so the "dropped" warning stayed on for the whole fire.
+
+The firmware did not report why, so `DAQ_SD_WRITE_STATS` now does (below).
+Two causes fit the size of the loss, about 2.6 s of records at 2930/s,
+which is the size of the raw pool:
+
+- **The boot window.** Records are queued from power-up; no card is mounted
+  until initialization, mount and the first log file open finish. If that
+  takes longer than the pool lasts, the rest is lost. Words 32-34 give the
+  mount time, the uptime when logging became ready, and the records lost
+  while no card was mounted.
+- **Slow metadata writes.** Every sync writes single sectors: both FAT
+  copies, FSINFO and the directory entries. A card that holds such a write
+  busy for 100-250 ms makes one sync take more than a second. The host model
+  (below) reproduces this: at 2930/s each sync takes about 1.4 s, the
+  backlog passes the optional-channel limit, and optional channels are shed.
+  The sync histogram (words 26-31) shows whether the card does this.
+
+### Changes
+
+- **Write statistics.** Drops by cause, backlog peak, and f_write and f_sync
+  latency histograms, sent every 5 s (`DAQ_SD_WRITE_STATS`).
+- **Card programming overlaps formatting.** A write returns when its data
+  is on the bus, not when the card has finished programming. The next
+  transfer waits for the card instead, and the writer formats rows during
+  the wait. A sync (`FX_DRIVER_FLUSH`) waits until the card is ready, so a
+  completed sync still means the data is on the card.
+- **Sync cadence.** The periodic sync stays at 1 s while the writer keeps
+  up. When it is behind (more than 256 raw records queued), the sync waits
+  until it has caught up, but never more than 5 s. Requested syncs (flush,
+  power loss, clock step) never wait.
+
+### Write statistics
+
+`DAQ_SD_WRITE_STATS`, 35 UInt32 words every 5 s beside `BOARD_HEALTH`,
+layout in `Core/Inc/sd_write_stats.h`, counters since boot:
+
+| Word | Meaning |
+|---|---|
+| 0 | Version (1) |
+| 1 | Raw records refused before the SD services started |
+| 2 | Raw records lost: no free raw block (writer behind or no card) |
+| 3 | Raw records lost: raw queue full |
+| 4 | Optional raw channels shed at the backlog limit |
+| 5 | Raw records that could not be formatted |
+| 6 / 7 | Required / optional scalar rows dropped |
+| 8 | VB pressure records refused while full (the VB resends them) |
+| 9 | FileX write or flush errors (retried) |
+| 10-12 | SDMMC DMA errors, timeouts, recoveries |
+| 13 | Raw backlog peak, records |
+| 14 | Bits 0-15 peak raw blocks in use, bits 16-31 total raw blocks |
+| 15 / 16 | Syncs done / periodic syncs deferred |
+| 17-19 | Longest f_write, f_sync, log file open, ms |
+| 20-25 | f_write latency: <10, 10-25, 25-50, 50-100, 100-250, >=250 ms |
+| 26-31 | f_sync latency, same buckets |
+| 32 | Last successful card initialization and mount, ms |
+| 33 | Uptime when logging first became ready, ms (UINT32_MAX: not yet) |
+| 34 | Part of words 2-3 lost while no card was mounted |
+
+Words 1-5 add up to `BOARD_HEALTH` word 18.
+
 ## Power loss
 
-The loss window is unchanged: data since the last successful sync, nominally
-1 s, can be lost. That covers:
+The loss window is the data since the last successful sync: 1 s while the
+writer keeps up, at most 5 s while it catches up after a stall. That covers:
 
 - up to 16 KiB staged per open log (about 50 ms at the bench rate);
 - data already on the card whose FAT and directory size update waits for the
@@ -160,6 +232,37 @@ hold up to 25 ms.
 
 The former writer already dropped at 2 ms per command at 3615/s, and at 4 ms
 per command at 2410/s.
+
+### Slow metadata writes and late cards
+
+More harness knobs (compile-time defines):
+
+- `SYNC_STALL_MIN_MS`/`SYNC_STALL_MAX_MS`: every write issued inside
+  `fx_media_flush` (FAT copies, FSINFO, directory entries) holds the card
+  busy for a further random 100-250 ms, for example;
+- `BOOT_LOAD=1` offers records from power-up, before the card is mounted;
+  `CARD_INIT_MS` delays card initialization; `PREPOPULATE_FILES` puts that
+  many earlier logs in `/NO_UTC`; `IO_OVERHEAD_US` adds a per-command cost.
+
+Model results, 20 s (boot: 10 s), records lost / offered. "Before" is
+origin/dev 8818b91, "after" this change; every loss was an optional channel
+shed at the backlog limit, none a load cell, chamber PT or supply record:
+
+| Case | Before | After |
+|---|---|---|
+| 2930/s, 3640/s, no stalls | 0 | 0 |
+| 2930/s, syncs with 100-250 ms metadata writes | 3210 / 58,600 | 2887 / 58,600 |
+| 3640/s, same | 6945 / 72,800 | 6014 / 72,800 |
+| 3640/s, 250 ms metadata writes | 10,780 / 72,800 | 9162 / 72,800 |
+| 3640/s, metadata stalls and a 400 ms data stall every 4 s | 10,563 / 72,800 | 7786 / 72,800 |
+| Boot, card ready at once, 0 or 2000 old files | 0 | 0 |
+| Boot, card initialization 1 s | 942 / 29,300 | 817 / 29,300 |
+
+With slow metadata writes a sync takes 1.4-2 s in the model, during which
+the backlog passes the optional-channel limit (500 ms of records at the
+ADC rate). Overlapping card programming with formatting and deferring
+syncs while behind recover 10-25 % of the shed records; the rest is the
+backlog limit's choice to keep half the raw pool for protected channels.
 
 Run the test with:
 

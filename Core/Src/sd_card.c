@@ -23,6 +23,7 @@
 #include "sd_log_path.h"
 #include "sd_file_stream.h"
 #include "mcp3564r_board_config.h"
+#include "sd_write_stats.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -585,6 +586,14 @@ volatile uint32_t g_sd_max_preallocate_ms;
 volatile uint32_t g_sd_raw_records_io_lost_count;
 volatile uint32_t g_sd_raw_records_flushed_count;
 volatile uint32_t g_sd_csv_rows_written_count = 0U;
+/* DAQ_SD_WRITE_STATS (sd_write_stats.h): raw loss by cause, backlog peak and
+ * the f_write/f_sync latency histograms. */
+volatile uint32_t g_sd_raw_not_ready_dropped, g_sd_raw_pool_full_dropped;
+volatile uint32_t g_sd_raw_queue_full_dropped, g_sd_raw_optional_shed;
+volatile uint32_t g_sd_raw_backlog_peak, g_sd_sync_deferred_count;
+volatile uint32_t g_sd_max_file_write_ms, g_sd_max_sync_ms, g_sd_max_open_ms;
+volatile uint32_t g_sd_write_hist[SD_WRITE_STATS_BUCKETS], g_sd_sync_hist[SD_WRITE_STATS_BUCKETS];
+volatile uint32_t g_sd_mount_ms, g_sd_ready_uptime_ms = UINT32_MAX, g_sd_raw_lost_unmounted;
 
 static uint32_t sd_calibration_snapshot(daq_calibration_t *calibration)
 {
@@ -747,6 +756,15 @@ static UINT sd_hal_write(const UCHAR *source, ULONG sector, ULONG sector_count)
   return FX_SUCCESS;
 }
 
+/* A write returns before the card has finished programming it; a sync waits
+ * for that, so a completed sync still means the data is on the card. */
+static UINT sd_hal_wait_ready(void)
+{
+  if (sd_storage_io_wait_ready() == FX_SUCCESS) return FX_SUCCESS;
+  if (sd_storage_io_requires_reinit()) g_sd_ready = 0U;
+  return FX_IO_ERROR;
+}
+
 static VOID sd_filex_driver(FX_MEDIA *media)
 {
   ULONG sector;
@@ -760,8 +778,12 @@ static VOID sd_filex_driver(FX_MEDIA *media)
       status = (g_sd_hardware_ready != 0U) ? FX_SUCCESS : FX_IO_ERROR;
       break;
 
-    case FX_DRIVER_UNINIT:
     case FX_DRIVER_FLUSH:
+      /* fx_media_flush ends here, after the card finished programming. */
+      status = sd_hal_wait_ready();
+      break;
+
+    case FX_DRIVER_UNINIT:
     case FX_DRIVER_ABORT:
     case FX_DRIVER_RELEASE_SECTORS:
       status = FX_SUCCESS;
@@ -885,7 +907,9 @@ static UINT sd_release_file_space(FX_FILE *file)
 
 static UINT sd_media_flush(void)
 {
+  const uint32_t started = HAL_GetTick();
   const UINT status = fx_media_flush(&g_sd_media);
+  sd_write_stats_note(g_sd_sync_hist, &g_sd_max_sync_ms, HAL_GetTick() - started);
   if (status == FX_SUCCESS) {
     const uint32_t saved = __get_PRIMASK(); __disable_irq();
     g_sd_last_media_flush_ms = board_uptime_ticks(); g_sd_flush_progress_valid = 1U;
@@ -1097,8 +1121,11 @@ static UINT sd_log_flush(sd_log_t *log)
   if (!log->retry_active) { log->retry_offset = log->file.fx_file_current_file_offset; log->retry_active = 1U; }
   UINT status = sd_prepare_file_space(log, log->len);
   if (status == FX_SUCCESS) status = fx_file_seek(&log->file, log->retry_offset);
-  if (status == FX_SUCCESS)
+  if (status == FX_SUCCESS) {
+    const uint32_t started = HAL_GetTick();
     status = fx_file_write(&log->file, log->buffer, (ULONG)log->len);
+    sd_write_stats_note(g_sd_write_hist, &g_sd_max_file_write_ms, HAL_GetTick() - started);
+  }
   if (status != FX_SUCCESS) { g_sd_write_error_count++; return status; }
   log->retry_active = 0U;
   log->len = 0U;
@@ -1208,7 +1235,10 @@ static sd_log_t *sd_log_for_key(uint64_t key, const daq_calibration_t *calibrati
       return NULL;
     key = log->key;
   }
+  const uint8_t opening = !log->open;
+  const uint32_t open_started = HAL_GetTick();
   if (!log->open && sd_open_log(log, key, calibration) != FX_SUCCESS) return NULL;
+  if (opening && HAL_GetTick() - open_started > g_sd_max_open_ms) g_sd_max_open_ms = HAL_GetTick() - open_started;
   return sd_log_note_calibration(log, calibration) == FX_SUCCESS ? log : NULL;
 }
 
@@ -2057,6 +2087,14 @@ static uint8_t sd_file_service_turn(void)
 static uint8_t sd_file_service_turn(void) { return 0U; }
 #endif
 
+/* Sync cadence. The power-loss window is the time since the last sync: one
+ * second normally, at most five while the writer catches up after a stall. */
+#define SD_SYNC_PERIOD_TICKS TX_TIMER_TICKS_PER_SECOND
+#define SD_SYNC_MAX_PERIOD_TICKS (5U * TX_TIMER_TICKS_PER_SECOND)
+/* About 90 ms at the 2.9 k records/s session rate: a writer within one
+ * staging buffer of the producers has caught up. */
+#define SD_SYNC_CAUGHT_UP_RECORDS 256U
+
 void sd_card_writer_thread_entry(ULONG initial_input)
 {
   ULONG message = 0U;
@@ -2064,6 +2102,7 @@ void sd_card_writer_thread_entry(ULONG initial_input)
   uint16_t pending_raw_index = 0U;
   sd_raw_format_cache_t raw_format_cache = {0};
   ULONG last_flush = tx_time_get();
+  uint8_t sync_deferred = 0U;
   /* Attempt the first mount immediately. Subsequent missing-card retries stay
    * at one second, but a healthy card should never delay acquisition logging
    * merely because the board has just booted. */
@@ -2087,6 +2126,7 @@ void sd_card_writer_thread_entry(ULONG initial_input)
       const ULONG now = tx_time_get();
       if ((now - last_retry) >= TX_TIMER_TICKS_PER_SECOND)
       {
+        const uint32_t mount_started = HAL_GetTick();
         last_retry = now;
         g_sd_retry_count++;
         g_sd_init_stage = 1U;
@@ -2108,6 +2148,11 @@ void sd_card_writer_thread_entry(ULONG initial_input)
             g_sd_ready = 1U;
             g_sd_init_stage = 5U;
             failed_retries = 0U;
+            g_sd_mount_ms = HAL_GetTick() - mount_started;
+            if (g_sd_ready_uptime_ms == UINT32_MAX) {
+              const uint64_t ready = daq_log_monotonic_ms();
+              g_sd_ready_uptime_ms = ready >= UINT32_MAX ? UINT32_MAX - 1U : (uint32_t)ready;
+            }
           }
         }
 
@@ -2222,9 +2267,21 @@ void sd_card_writer_thread_entry(ULONG initial_input)
        * recording shutdown. A startup ADC transient must not stop this run. */
     }
 
-    if ((flags != 0U) || sd_fat_clock_stepped() ||
-        ((tx_time_get() - last_flush) >= TX_TIMER_TICKS_PER_SECOND))
+    /* Periodic sync: once a second while the writer keeps up. Every sync
+     * writes the FAT copies, FSINFO and directory entries, single sectors
+     * that a card may hold busy for 100-250 ms each; a sync can then block
+     * the writer for a second while acquisition keeps filling the raw pool.
+     * While the raw backlog shows the writer behind, the sync waits until it
+     * has caught up, at most SD_SYNC_MAX_PERIOD_MS; requested syncs (flush,
+     * power loss, clock step) never wait. */
+    const ULONG since_flush = tx_time_get() - last_flush;
+    const uint8_t sync_due = since_flush >= SD_SYNC_PERIOD_TICKS;
+    const uint8_t sync_now = sync_due && (sd_raw_backlog_records() <= SD_SYNC_CAUGHT_UP_RECORDS ||
+                                          since_flush >= SD_SYNC_MAX_PERIOD_TICKS);
+    if (sync_due && !sync_now && !sync_deferred) { sync_deferred = 1U; ++g_sd_sync_deferred_count; }
+    if ((flags != 0U) || sd_fat_clock_stepped() || sync_now)
     {
+      sync_deferred = 0U;
       const uint32_t flush_start_ms = HAL_GetTick();
       SD_PROF_BEGIN(sync_started);
       sd_update_filesystem_clock();
@@ -2340,16 +2397,32 @@ static uint8_t sd_raw_is_essential(const sd_raw_adc_record_t *sample)
       sample->channel == SD_RAW_CHANNEL_VDDA || daq_chamber_is_channel(sample->channel);
 }
 
-static void sd_raw_count_dropped(const sd_raw_adc_record_t *samples, uint16_t count,
-                                  uint8_t only_optional)
+static uint32_t sd_raw_count_dropped(const sd_raw_adc_record_t *samples, uint16_t count,
+                                     uint8_t only_optional)
 {
+  uint32_t dropped = 0U;
   for (uint16_t i = 0U; i < count; ++i) {
     if (sd_raw_is_essential(&samples[i])) {
       if (only_optional) continue;
       ++g_sd_raw_essential_records_dropped;
     } else ++g_sd_raw_optional_records_dropped;
-    ++g_sd_raw_records_dropped_count;
+    ++g_sd_raw_records_dropped_count; ++dropped;
   }
+  return dropped;
+}
+
+static void sd_raw_note_backlog(void)
+{
+  const uint32_t backlog = sd_raw_backlog_records();
+  if (backlog > g_sd_raw_backlog_peak) g_sd_raw_backlog_peak = backlog;
+}
+
+/* Raw records lost to a full pool or queue: count the cause, and whether a
+ * card was mounted at the time (boot or card re-initialization). */
+static void sd_raw_note_lost(volatile uint32_t *cause, uint32_t lost)
+{
+  *cause += lost;
+  if (!g_sd_ready) g_sd_raw_lost_unmounted += lost;
 }
 
 /* These atomic word reads are an early-shedding hint, never allocation
@@ -2688,7 +2761,8 @@ static sd_card_status_t sd_card_enqueue_raw_adc_samples_captured_impl(const sd_r
                                                  const daq_calibration_t *calibration, sd_capture_t capture)
 {
   if ((g_sd_services_initialized == 0U) || !samples || !calibration || count == 0U || count > SD_RAW_BATCH_MAX) {
-    if (samples && count && count <= SD_RAW_BATCH_MAX) sd_raw_count_dropped(samples, count, 0U);
+    if (samples && count && count <= SD_RAW_BATCH_MAX)
+      g_sd_raw_not_ready_dropped += sd_raw_count_dropped(samples, count, 0U);
     return SD_CARD_STATUS_BUSY;
   }
   /* A batch straddling T0 or T+20 s is split so each sample lands in the file
@@ -2710,7 +2784,7 @@ static sd_card_status_t sd_card_enqueue_raw_adc_samples_captured_impl(const sd_r
   uint16_t retained = 0U;
   for (uint16_t i = 0U; i < count; ++i)
     if (optional || sd_raw_is_essential(&samples[i])) ++retained;
-  if (!optional) sd_raw_count_dropped(samples, count, 1U);
+  if (!optional) g_sd_raw_optional_shed += sd_raw_count_dropped(samples, count, 1U);
   if (retained == 0U) return SD_CARD_STATUS_BACKPRESSURE;
 
   uint16_t index = 0U, appended = 0U;
@@ -2734,6 +2808,7 @@ static sd_card_status_t sd_card_enqueue_raw_adc_samples_captured_impl(const sd_r
     g_sd_raw_records_enqueued_count += appended;
   }
   __set_PRIMASK(mask);
+  if (appended) sd_raw_note_backlog();
   if (appended == retained) return retained == count ? SD_CARD_STATUS_OK : SD_CARD_STATUS_BACKPRESSURE;
 
   /* Reserve a full batch only when a new queued tail is needed. Under a
@@ -2743,7 +2818,8 @@ static sd_card_status_t sd_card_enqueue_raw_adc_samples_captured_impl(const sd_r
   if (!slot) {
     ++g_sd_raw_batch_drop_count;
     for (uint16_t i = index; i < count; ++i)
-      if (optional || sd_raw_is_essential(&samples[i])) sd_raw_count_dropped(&samples[i], 1U, 0U);
+      if (optional || sd_raw_is_essential(&samples[i]))
+        sd_raw_note_lost(&g_sd_raw_pool_full_dropped, sd_raw_count_dropped(&samples[i], 1U, 0U));
     return SD_CARD_STATUS_BACKPRESSURE;
   }
   slot->uptime_reference = uptime;
@@ -2762,10 +2838,11 @@ static sd_card_status_t sd_card_enqueue_raw_adc_samples_captured_impl(const sd_r
   __set_PRIMASK(queued_mask);
   if (result != TX_SUCCESS) {
     ++g_sd_raw_batch_drop_count;
-    sd_raw_count_dropped(slot->samples, slot->count, 0U);
+    sd_raw_note_lost(&g_sd_raw_queue_full_dropped, sd_raw_count_dropped(slot->samples, slot->count, 0U));
     sd_card_capture_release(capture); sd_free_raw_slot(slot);
     return SD_CARD_STATUS_BACKPRESSURE;
   }
+  sd_raw_note_backlog();
   return retained == count ? SD_CARD_STATUS_OK : SD_CARD_STATUS_BACKPRESSURE;
 }
 
@@ -2790,6 +2867,42 @@ static uint32_t sd_progress_age(uint64_t now, uint64_t last, uint8_t valid)
   if (!valid) return UINT32_MAX;
   const uint64_t age = now >= last ? now - last : 0U;
   return age >= UINT32_MAX ? UINT32_MAX - 1U : (uint32_t)age;
+}
+
+extern volatile uint32_t g_sd_dma_errors, g_sd_dma_timeouts, g_sd_dma_recoveries;
+void sd_card_write_stats_snapshot(uint32_t words[SD_WRITE_STATS_WORDS])
+{
+  if (!words) return;
+  const uint32_t saved = __get_PRIMASK(); __disable_irq();
+  words[SD_WS_VERSION] = SD_WRITE_STATS_VERSION;
+  words[SD_WS_RAW_NOT_READY] = g_sd_raw_not_ready_dropped;
+  words[SD_WS_RAW_POOL_FULL] = g_sd_raw_pool_full_dropped;
+  words[SD_WS_RAW_QUEUE_FULL] = g_sd_raw_queue_full_dropped;
+  words[SD_WS_RAW_OPTIONAL_SHED] = g_sd_raw_optional_shed;
+  words[SD_WS_RAW_UNFORMATTABLE] = g_sd_raw_records_io_lost_count;
+  words[SD_WS_ROWS_REQUIRED_DROPPED] = g_sd_essential_telemetry_dropped;
+  words[SD_WS_ROWS_OPTIONAL_DROPPED] = g_sd_optional_telemetry_dropped;
+  words[SD_WS_PRESSURE_REFUSED] = g_sd_pressure_records_dropped;
+  words[SD_WS_WRITE_ERRORS] = g_sd_write_error_count;
+  words[SD_WS_DMA_ERRORS] = g_sd_dma_errors;
+  words[SD_WS_DMA_TIMEOUTS] = g_sd_dma_timeouts;
+  words[SD_WS_DMA_RECOVERIES] = g_sd_dma_recoveries;
+  words[SD_WS_RAW_BACKLOG_PEAK] = g_sd_raw_backlog_peak;
+  words[SD_WS_RAW_BLOCKS] = (g_sd_raw_slots_peak & 0xFFFFU) |
+      ((uint32_t)(g_sd_services_initialized ? g_sd_raw_pool.tx_block_pool_total : 0U) << 16U);
+  words[SD_WS_SYNCS] = g_sd_flush_count;
+  words[SD_WS_SYNCS_DEFERRED] = g_sd_sync_deferred_count;
+  words[SD_WS_WRITE_MAX_MS] = g_sd_max_file_write_ms;
+  words[SD_WS_SYNC_MAX_MS] = g_sd_max_sync_ms;
+  words[SD_WS_OPEN_MAX_MS] = g_sd_max_open_ms;
+  words[SD_WS_MOUNT_MS] = g_sd_mount_ms;
+  words[SD_WS_READY_UPTIME_MS] = g_sd_ready_uptime_ms;
+  words[SD_WS_RAW_LOST_UNMOUNTED] = g_sd_raw_lost_unmounted;
+  for (unsigned i = 0U; i < SD_WRITE_STATS_BUCKETS; ++i) {
+    words[SD_WS_WRITE_HIST + i] = g_sd_write_hist[i];
+    words[SD_WS_SYNC_HIST + i] = g_sd_sync_hist[i];
+  }
+  __set_PRIMASK(saved);
 }
 
 void sd_card_health_snapshot(uint32_t words[8])

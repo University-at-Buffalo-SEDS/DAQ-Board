@@ -19,6 +19,10 @@ typedef int SedsResult;
 #define SEDS_DT_DAQ_SD_HEALTH 43
 #define SEDS_DT_DAQ_LAUNCH_LOG_STATUS 44
 #define SEDS_DT_DAQ_INPUT_HEALTH 45
+#define SEDS_DT_DAQ_SD_WRITE_STATS 46
+#define SD_WRITE_STATS_WORDS 35U
+unsigned stats_sent;
+void sd_card_write_stats_snapshot(uint32_t words[35]){for(unsigned i=0;i<35;i++)words[i]=i+130;}
 #define DAQ_INPUT_HEALTH_WORDS 10U
 unsigned input_due,input_sent;
 int daq_input_health_take(uint32_t now_ms,uint32_t words[10]){(void)now_ms;if(!input_due)return 0;input_due=0;for(unsigned i=0;i<10;i++)words[i]=i+110;return 1;}
@@ -54,6 +58,7 @@ SedsResult seds_router_log_bytes_ex(SedsRouter *router,int dtype,const uint8_t *
  if(dtype==45){assert(!mask&&lock_depth==1&&length==40&&((const uint32_t*)data)[0]==110);++input_sent;return 0;}
  if(dtype==44){assert(!mask&&lock_depth==1&&length==28&&((const uint32_t*)data)[0]==90);return 0;}
  if(dtype==43){assert(length==32&&((const uint32_t*)data)[0]==70);return 0;}
+ if(dtype==46){assert(!mask&&lock_depth==1&&length==140&&((const uint32_t*)data)[34]==164);++stats_sent;return 0;}
  assert(dtype==42&&length==96);
  assert(!mask&&lock_depth==1);++calls;memcpy(captured,data,sizeof(captured));return refuse?1:0;
 }
@@ -71,6 +76,7 @@ int main(void){
  uptime=10000;refuse=0;board_health_poll(&router);
  assert((captured[1]&0xffffff00U)==0x17bd0100U);
  assert(calls==2&&captured[23]==1&&captured[0]==1&&captured[4]==1000);
+ assert(stats_sent==2); /* DAQ_SD_WRITE_STATS with every report, refused or not */
  assert(captured[5]==123&&captured[6]==5&&captured[11]==34&&captured[12]==31);
  /* Config identity: tag, CRC, flags; the generic word-13..15 flags stay clear. */
  assert(captured[13]==0x31474643U&&captured[14]==0xabcdef01U&&captured[15]==0x11fU);

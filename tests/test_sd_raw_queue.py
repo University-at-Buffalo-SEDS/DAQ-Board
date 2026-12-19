@@ -175,6 +175,8 @@ static void stress(unsigned all_protected,unsigned stall_ms){
  if(!all_protected)assert(g_sd_raw_optional_records_dropped>0);
  else assert(g_sd_raw_optional_records_dropped==0);
  assert(written+g_sd_raw_records_dropped_count==sequence&&written==g_sd_raw_records_enqueued_count);
+ /* DAQ_SD_WRITE_STATS: every drop has exactly one cause. */
+ assert(g_sd_raw_not_ready_dropped+g_sd_raw_pool_full_dropped+g_sd_raw_queue_full_dropped+g_sd_raw_optional_shed==g_sd_raw_records_dropped_count);
  assert(g_sd_raw_records_coalesced>0&&g_sd_raw_slots_peak<400);
  assert(g_sd_raw_pool.tx_block_pool_available==g_sd_raw_pool.tx_block_pool_total&&!g_sd_raw_append_tail);
  printf("raw stress20s/2.5ksps/%ums stalls: protectedwritten%u protecteddrops%u optionaldrop%u coalesced%u peakbacklog%u slots%u allocations%u\n",

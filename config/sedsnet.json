@@ -958,6 +958,22 @@
       "priority": 0
     },
     {
+      "rust": "DaqSdWriteStats",
+      "name": "DAQ_SD_WRITE_STATS",
+      "doc": "DAQ SD write statistics v1, every 5 s: raw records lost by cause (not ready, raw pool full, raw queue full, optional shed, unformattable), dropped required/optional scalar rows, refused VB pressure records, write/DMA errors, timeouts, SDMMC recoveries, raw backlog peak, raw block peak/total, syncs done/deferred, longest f_write/f_sync/file open in ms, and six-bucket f_write and f_sync latency histograms (<10, 10-25, 25-50, 50-100, 100-250, >=250 ms), last mount time, uptime when logging first became ready, and raw records lost while no card was mounted. Layout in sd_write_stats.h; counters since boot.",
+      "class": "Data",
+      "element": {
+        "kind": "Static",
+        "data_type": "UInt32",
+        "count": 35
+      },
+      "endpoints": [
+        "ActuatorGroundStation"
+      ],
+      "reliable": "Off",
+      "priority": 0
+    },
+    {
       "rust": "DaqInputHealth",
       "name": "DAQ_INPUT_HEALTH",
       "doc": "DAQ live input faults, 1 Hz and early on a new episode (v3): active and latched fault masks, u16 episode counters, VMAIN/chamber/P6 mV, configured levels, per-channel noise/drift, excitation mV, MCP3564R frame-engine counters, ADC over-range now/latched masks and per-channel counters, VDDA (+3V3A) mV. Layout in daq_input_faults.h. Warnings only.",

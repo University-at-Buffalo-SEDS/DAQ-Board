@@ -96,12 +96,17 @@ void HAL_SD_RxCpltCallback(SD_HandleTypeDef *card) { sd_io_completed(card, SD_IO
 void HAL_SD_ErrorCallback(SD_HandleTypeDef *card) { sd_io_completed(card, SD_IO_ERROR); }
 void HAL_SD_AbortCallback(SD_HandleTypeDef *card) { sd_io_completed(card, SD_IO_ERROR); }
 
+volatile uint32_t g_sd_card_busy_max_ms;
 static UINT sd_io_ready(void)
 {
   const uint32_t started = HAL_GetTick();
   do {
     const HAL_SD_CardStateTypeDef state = HAL_SD_GetCardState(&hsd1);
-    if (state == HAL_SD_CARD_TRANSFER) return FX_SUCCESS;
+    if (state == HAL_SD_CARD_TRANSFER) {
+      const uint32_t busy = HAL_GetTick() - started;
+      if (busy > g_sd_card_busy_max_ms) g_sd_card_busy_max_ms = busy;
+      return FX_SUCCESS;
+    }
     if (state == HAL_SD_CARD_ERROR) return FX_IO_ERROR;
     if ((uint32_t)(HAL_GetTick() - started) >= SD_IO_TIMEOUT_MS) {
       ++g_sd_dma_timeouts; return FX_IO_ERROR;
@@ -163,12 +168,37 @@ static UINT sd_io_transfer(UCHAR *buffer, ULONG sector, ULONG count, uint8_t wri
     HAL_NVIC_EnableIRQ(SDMMC1_IRQn);
   }
   sd_io_disarm();
-  if (sd_io_ready() != FX_SUCCESS) { ++g_sd_dma_errors; sd_io_recover(); return FX_IO_ERROR; }
+  /* A read returns the card to TRAN at once. After a write the card keeps
+   * programming (busy) on its own: the caller formats its next rows meanwhile,
+   * and the next transfer's ready check, or sd_storage_io_wait_ready() at a
+   * sync, waits for that busy time. IDMA finished with the buffer at DATAEND. */
+  if (!write && sd_io_ready() != FX_SUCCESS) { ++g_sd_dma_errors; sd_io_recover(); return FX_IO_ERROR; }
   __DMB();
   const uint32_t elapsed = HAL_GetTick() - started;
   if (elapsed > g_sd_dma_max_wait_ms) g_sd_dma_max_wait_ms = elapsed;
   g_sd_io_active = 0U;
   sd_io_clear_events();
+  return FX_SUCCESS;
+}
+
+/* A sync is durable only once the card finished programming the last write.
+ * A busy time past the timeout or an error state recovers like a transfer. */
+UINT sd_storage_io_wait_ready(void)
+{
+  if (!g_sd_io_initialized) return FX_IO_ERROR;
+  const uint32_t saved = __get_PRIMASK(); __disable_irq();
+  if (g_sd_io_active) { __set_PRIMASK(saved); return FX_IO_ERROR; }
+  g_sd_io_active = 1U;
+  __set_PRIMASK(saved);
+  if (g_sd_io_reinit) {
+    /* Same rule as a transfer: only a successfully reinitialized card. */
+    if (hsd1.State != HAL_SD_STATE_READY || hsd1.ErrorCode != HAL_SD_ERROR_NONE) {
+      g_sd_io_active = 0U; return FX_IO_ERROR;
+    }
+    g_sd_io_reinit = 0U;
+  }
+  if (sd_io_ready() != FX_SUCCESS) { ++g_sd_dma_errors; sd_io_recover(); return FX_IO_ERROR; }
+  g_sd_io_active = 0U;
   return FX_SUCCESS;
 }
 

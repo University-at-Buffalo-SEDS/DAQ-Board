@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import unittest
 from test_sd_raw_queue import function
+from sd_cohort_fixture import WRITE_STATS, TICK_STUB
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -77,7 +78,7 @@ static UINT sd_open_log(sd_log_t *log, uint64_t key, const daq_calibration_t *ca
   log->open = 1; log->key = key; log->calibration = *calibration;
   return 0;
 }
-""" + writer + r"""
+""" + WRITE_STATS + TICK_STUB + writer + r"""
 static sd_line_slot_t row(uint64_t key, float slope) {
   sd_line_slot_t s = {{slope, 0, 1, 0, {0}, {0}, {0}}, "R0\r\n", 4, key};
   s.line[1] = (char)('0' + key);
