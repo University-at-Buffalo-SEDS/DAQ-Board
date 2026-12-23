@@ -105,8 +105,9 @@ rotation occurred during that run; the calibration generation stayed at 2.
 operation durations, including time spent preempted or waiting. They do not
 alone prove that the SD card is defective. Investigation continued with the
 same card and identified the FAT map and wasted queue capacity above.
-The one-second flush policy remains unchanged; increasing the flush interval
-would trade recording pressure against more unflushed data on power loss.
+The one-second flush policy remains unchanged. Since boot-time tail recovery
+(`docs/sd-write-path.md`, "Power loss"), the flush interval no longer sets
+how much a power cut loses.
 The release build and 102 Python plus 3 GoogleTest cases pass, including
 compact-pool alignment, bounds, allocation failure, payload integrity and
 repeated release under AddressSanitizer/UndefinedBehaviorSanitizer. Host
@@ -201,9 +202,11 @@ directories (`/UTC`, `/NO_UTC`) and every CSV timestamp stay UTC. CSV samples
 retain local monotonic timestamps before network sync, with `time_source=local`.
 
 A low-voltage warning requests an immediate flush; it does not permanently
-disable logging. Regular flushes occur once per second. This is **not a guarantee
-of zero data loss on abrupt power removal**: acquisition queues, pending writes,
-filesystem metadata, and the SD controller's internal buffers can still be lost.
+disable logging. Regular flushes occur once per second, and the next boot
+reads back rows written after the last one (`docs/sd-write-path.md`, "Power
+loss"). This is **not a guarantee of zero data loss on abrupt power removal**:
+acquisition queues, staged rows, the write in flight and the SD controller's
+internal buffers can still be lost.
 Reliable shutdown requires adequate power hold-up and advance power-fail warning.
 Do not remove the card while recording. A FAT32 file cannot exceed 4 GiB; this
 implementation does not promise unlimited single-file recordings.
@@ -215,8 +218,9 @@ router for every log row.
 
 Validation: `./build.py test` covers calendar conversion, buffer I/O, bounded
 queues, calibration/session rotation, duplicate/replayed launch clocks and loss
-of time sync at the close deadline. Physical SD power-cut recovery remains a
-hardware qualification task.
+of time sync at the close deadline. Power-cut recovery is tested against
+FileX on the host (`tests/test_sd_tail_recovery.py`, `tests/test_sd_throughput.py`);
+on a physical card it remains a hardware qualification task.
 
 Qualification on 2026-09-21: host tests pass, including 300,000 two-channel
 report bursts, session replay, and closure after time-sync loss. The remote

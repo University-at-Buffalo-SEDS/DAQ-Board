@@ -55,13 +55,16 @@ static uint64_t daq_log_monotonic_ms(void){return local;}
 static unsigned sd_calibration_snapshot(daq_calibration_t *value){memset(value,0,sizeof(*value));value->kg1000_slope=7;return 1;}
 #include "sd_record_format.h"
 @routing@
-typedef struct { uint64_t fx_file_current_file_size, fx_file_current_file_offset; } FX_FILE;
+typedef struct { uint64_t fx_file_current_file_size, fx_file_current_file_offset; uint32_t fx_file_total_clusters; } FX_FILE;
 @log_type@
 static sd_log_t g_sd_regular_log, g_sd_launch_log;
 static uint64_t g_sd_regular_closed_key, g_sd_launch_done_key;
 static unsigned regular_opens, launch_opens, fail_write;
 static char files[8][65536]; static unsigned file_of[2], next_file;
 static UINT sd_media_flush(void){return 0;}
+static UINT sd_media_flush_fat(void){return 0;}
+static uint32_t sd_raw_backlog_records(void){return 0;}
+#define SD_OPTIONAL_RAW_BACKLOG_LIMIT 256U
 static UINT sd_prepare_file_space(sd_log_t *log,size_t n){(void)log;(void)n;return 0;}
 static UINT fx_file_seek(FX_FILE *f,ULONG o){f->fx_file_current_file_offset=o;return 0;}
 static UINT fx_file_write(FX_FILE *f,VOID *data,ULONG len){

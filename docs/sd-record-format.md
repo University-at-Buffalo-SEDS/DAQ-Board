@@ -169,7 +169,10 @@ contain `# calibration` metadata rows, which readers should handle separately.
 
 Writers retain a buffer when FileX rejects a write and retry from its original
 file offset, including after a partial write. Buffer acceptance and successful
-FileX writes do not establish power-loss durability. Media-flush counters mark
+FileX writes do not establish power-loss durability. After a power loss the
+DAQ's next mount extends its newest log with the rows written after the last
+sync (`docs/sd-write-path.md`, "Power loss"); a log still marked ARCHIVE on a
+card read elsewhere may hold such rows past its size. Media-flush counters mark
 successful FileX flushes; actual card throughput, card-controller behavior and
 power-loss recovery still require hardware tests. Acquisition is bounded and
 cannot promise zero loss during an unbounded card stall; rejected records and

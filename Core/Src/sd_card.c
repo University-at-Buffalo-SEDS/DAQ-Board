@@ -24,6 +24,7 @@
 #include "sd_file_stream.h"
 #include "mcp3564r_board_config.h"
 #include "sd_write_stats.h"
+#include "sd_tail_scan.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -289,6 +290,7 @@ typedef struct {
   float mcp_vref_v; /* reference in the file's latest # calibration line */
   uint8_t kg1000_input; /* KG1000 input named in that line (DAQ_ACQ_KG1000_*) */
   uint8_t open, retry_active, reserve_disabled;
+  uint8_t links_pending; /* a write linked clusters FileX's FAT cache holds only */
 } sd_log_t;
 static sd_log_t g_sd_regular_log, g_sd_launch_log;
 _Static_assert(sizeof(g_sd_regular_log.buffer) % 512U == 0U, "Log staging holds whole sectors");
@@ -834,9 +836,12 @@ static VOID sd_filex_driver(FX_MEDIA *media)
 
 /* Reserve FAT chains ahead of writes without extending logical CSV length.
  * FileX allocate() appends clusters; its truncate_release() counterpart must
- * release the unused tail on a normal close. An unclean power loss may retain
- * up to2.25MiB of reserved tail per open log, plus cluster rounding, until
- * filesystem repair/reclamation. */
+ * release the unused tail on a normal close. Each sync keeps at least one
+ * reserve ahead (sd_reserve_at_sync), and the FAT is on the card before any
+ * data goes into new clusters, so after a power loss the rows written since
+ * the last sync sit in the file's own chain: the next mount reads them back
+ * (sd_recover_log_tails) and releases the rest of the reserve, at most
+ * 4 MiB per open log plus cluster rounding. */
 #define SD_FILE_RESERVE_BYTES (2UL * 1024UL * 1024UL)
 #define SD_FILE_RESERVE_LOW_WATER (256UL * 1024UL)
 #define SD_OPTIONAL_RAW_BACKLOG_LIMIT 256U
@@ -858,26 +863,23 @@ static uint32_t sd_raw_backlog_records(void)
       g_sd_raw_records_io_lost_count;
 }
 
-static UINT sd_prepare_file_space(sd_log_t *log, size_t next_bytes)
+static UINT sd_media_flush_fat(void);
+
+/* Append one reserve. FileX keeps the new FAT entries in its cache; *added
+ * says whether clusters were linked, so the caller can write the FAT. */
+static UINT sd_allocate_reserve(sd_log_t *log, uint8_t *added)
 {
-  if (!DAQ_SD_PREALLOCATE_ENABLE) return FX_SUCCESS;
   FX_FILE *file = &log->file;
-  uint8_t *disabled = &log->reserve_disabled;
-  if (*disabled) return FX_SUCCESS;
   const uint64_t available = file->fx_file_current_available_size;
   const uint64_t offset = file->fx_file_current_file_offset;
-  const uint64_t tail = available > offset ? available - offset : 0U;
-  if (tail >= (uint64_t)next_bytes + SD_FILE_RESERVE_LOW_WATER) return FX_SUCCESS;
-  /* Top up while the protected queue is nearly empty, rather than adding
-   * metadata I/O to a backlog. A write that needs space cannot be deferred. */
-  if (tail >= next_bytes && sd_raw_backlog_records() > SD_OPTIONAL_RAW_BACKLOG_LIMIT)
-    return FX_SUCCESS;
+  *added = 0U;
   if (available >= SD_LOG_PART_LIMIT_BYTES) return FX_SUCCESS;
   const uint64_t room = SD_LOG_PART_LIMIT_BYTES - available;
   const ULONG reserve = (ULONG)(room < SD_FILE_RESERVE_BYTES ? room : SD_FILE_RESERVE_BYTES);
   const uint32_t started = HAL_GetTick();
   ++g_sd_preallocation_attempts;
   UINT status = fx_file_allocate(file, reserve);
+  if (status == FX_SUCCESS) *added = 1U;
   /* Allocate may advance its physical cursor at a cluster boundary even
    * when an earlier reserve still has space. Re-seek through zero so the
    * next write uses the original logical offset in the extended FAT chain. */
@@ -890,11 +892,46 @@ static UINT sd_prepare_file_space(sd_log_t *log, size_t next_bytes)
   if (status == FX_NO_MORE_SPACE) {
     /* A fragmented card may not have a consecutive reserve. Preserve ordinary
      * FileX writes; do not retry this performance hint on every4KiB flush. */
-    *disabled = 1U; ++g_sd_preallocation_fallbacks;
+    log->reserve_disabled = 1U; ++g_sd_preallocation_fallbacks;
     return FX_SUCCESS;
   }
   if (status != FX_SUCCESS) ++g_sd_preallocation_errors;
   return status;
+}
+
+static UINT sd_prepare_file_space(sd_log_t *log, size_t next_bytes)
+{
+  if (!DAQ_SD_PREALLOCATE_ENABLE) return FX_SUCCESS;
+  FX_FILE *file = &log->file;
+  if (log->reserve_disabled) return FX_SUCCESS;
+  const uint64_t available = file->fx_file_current_available_size;
+  const uint64_t offset = file->fx_file_current_file_offset;
+  const uint64_t tail = available > offset ? available - offset : 0U;
+  if (tail >= (uint64_t)next_bytes + SD_FILE_RESERVE_LOW_WATER) return FX_SUCCESS;
+  /* Top up while the protected queue is nearly empty, rather than adding
+   * metadata I/O to a backlog. A write that needs space cannot be deferred. */
+  if (tail >= next_bytes && sd_raw_backlog_records() > SD_OPTIONAL_RAW_BACKLOG_LIMIT)
+    return FX_SUCCESS;
+  uint8_t added;
+  UINT status = sd_allocate_reserve(log, &added);
+  /* Data never goes into clusters the card's FAT does not yet link to the
+   * file: write the FAT now (the size waits for the sync). A new file (offset
+   * 0) is synced together with its header right after this. */
+  if (status == FX_SUCCESS && added && offset != 0U) status = sd_media_flush_fat();
+  return status;
+}
+
+/* Called by every sync before its flush: keep at least one whole reserve
+ * ahead of the data, so writes between syncs never need a new cluster; the
+ * sync's own flush puts the new FAT entries on the card. */
+static UINT sd_reserve_at_sync(sd_log_t *log)
+{
+  if (!DAQ_SD_PREALLOCATE_ENABLE || !log->open || log->reserve_disabled) return FX_SUCCESS;
+  const uint64_t available = log->file.fx_file_current_available_size;
+  const uint64_t offset = log->file.fx_file_current_file_offset;
+  if (available > offset && available - offset >= SD_FILE_RESERVE_BYTES) return FX_SUCCESS;
+  uint8_t added;
+  return sd_allocate_reserve(log, &added);
 }
 
 static UINT sd_release_file_space(FX_FILE *file)
@@ -904,6 +941,7 @@ static UINT sd_release_file_space(FX_FILE *file)
   /* Ordinary truncate() and close() leave unused allocation attached. */
   return fx_file_truncate_release(file, (ULONG)file->fx_file_current_file_size);
 }
+
 
 static UINT sd_media_flush(void)
 {
@@ -915,6 +953,28 @@ static UINT sd_media_flush(void)
     g_sd_last_media_flush_ms = board_uptime_ticks(); g_sd_flush_progress_valid = 1U;
     __set_PRIMASK(saved);
   }
+  return status;
+}
+
+/* The FAT and FileX's dirty cached sectors only. The open logs' directory
+ * entries keep the size of the last sync, which always ends on a whole row,
+ * and FSINFO keeps its free-cluster hint (FileX counts free clusters itself
+ * at mount), until the next sync. */
+static UINT sd_media_flush_fat(void)
+{
+  const UINT regular = g_sd_regular_log.file.fx_file_modified, launch = g_sd_launch_log.file.fx_file_modified;
+  const ULONG hint = g_sd_media.fx_media_FAT32_additional_info_last_available;
+  g_sd_regular_log.file.fx_file_modified = FX_FALSE;
+  g_sd_launch_log.file.fx_file_modified = FX_FALSE;
+  g_sd_media.fx_media_FAT32_additional_info_last_available = g_sd_media.fx_media_available_clusters;
+  const uint32_t started = HAL_GetTick();
+  const UINT status = fx_media_flush(&g_sd_media);
+  const uint32_t elapsed = HAL_GetTick() - started;
+  if (elapsed > g_sd_max_flush_ms) g_sd_max_flush_ms = elapsed;
+  if (status == FX_SUCCESS) { g_sd_regular_log.links_pending = 0U; g_sd_launch_log.links_pending = 0U; }
+  g_sd_media.fx_media_FAT32_additional_info_last_available = hint;
+  if (regular) g_sd_regular_log.file.fx_file_modified = FX_TRUE;
+  if (launch) g_sd_launch_log.file.fx_file_modified = FX_TRUE;
   return status;
 }
 
@@ -1016,6 +1076,8 @@ static UINT sd_close_file(sd_log_t *log)
   sd_update_filesystem_clock();
   UINT status = sd_release_file_space(&log->file);
   if (status != FX_SUCCESS) return status;
+  /* ARCHIVE marks a log that may still have an unrecovered tail. */
+  log->file.fx_file_dir_entry.fx_dir_entry_attributes &= (UCHAR)~FX_ARCHIVE;
   log->file.fx_file_modified = FX_TRUE;
   status = fx_file_close(&log->file);
   if (status == FX_SUCCESS) log->open = 0U;
@@ -1122,9 +1184,18 @@ static UINT sd_log_flush(sd_log_t *log)
   UINT status = sd_prepare_file_space(log, log->len);
   if (status == FX_SUCCESS) status = fx_file_seek(&log->file, log->retry_offset);
   if (status == FX_SUCCESS) {
+    const ULONG clusters = log->file.fx_file_total_clusters;
     const uint32_t started = HAL_GetTick();
     status = fx_file_write(&log->file, log->buffer, (ULONG)log->len);
     sd_write_stats_note(g_sd_write_hist, &g_sd_max_file_write_ms, HAL_GetTick() - started);
+    /* A write that grew the file linked new clusters in FileX's FAT cache
+     * only: put the links on the card, so the rows in them can be recovered
+     * after a power loss (docs/sd-write-path.md "Power loss"). Not while the
+     * raw queue is backed up: a card with slow FAT writes then keeps its
+     * throughput, and the links follow with a later write or the sync. */
+    if (status == FX_SUCCESS && log->file.fx_file_total_clusters != clusters) log->links_pending = 1U;
+    if (status == FX_SUCCESS && log->links_pending && sd_raw_backlog_records() <= SD_OPTIONAL_RAW_BACKLOG_LIMIT)
+      status = sd_media_flush_fat();
   }
   if (status != FX_SUCCESS) { g_sd_write_error_count++; return status; }
   log->retry_active = 0U;
@@ -1155,7 +1226,12 @@ static UINT sd_log_flush_sectors(sd_log_t *log)
   uint64_t offset = log->retry_active ? log->retry_offset : log->file.fx_file_current_file_offset;
   const size_t head = (size_t)((SD_LOG_SECTOR_BYTES - offset % SD_LOG_SECTOR_BYTES) % SD_LOG_SECTOR_BYTES);
   if (head != 0U && log->len > head + SD_LOG_SECTOR_BYTES) {
-    const UINT status = sd_log_flush_prefix(log, head);
+    UINT status = sd_log_flush_prefix(log, head);
+    /* FileX keeps a partial-sector write in its cache. Put this one on the
+     * card now: the rows after a sync then reach the card from the recorded
+     * size on, where tail recovery starts reading. It is the rewrite of the
+     * sync's partial sector that a later flush would write anyway. */
+    if (status == FX_SUCCESS) status = sd_media_flush_fat();
     if (status != FX_SUCCESS) return status;
     offset += head;
   }
@@ -1385,6 +1461,189 @@ static UINT sd_format_and_mark(void)
   return status;
 }
 
+/* ---- Power-loss tail recovery (docs/sd-write-path.md "Power loss") ----
+ * Runs once, at the first mount of a provisioned card, before any log opens:
+ * it borrows the launch log's handle and 16 KiB staging buffer, so it adds no
+ * RAM. A log that was open at a power loss still has ARCHIVE set (a clean
+ * close clears it) and the rows written since its last sync past its recorded
+ * size, in clusters the card's FAT already links to it. Only the
+ * newest log of each folder is checked; the DAQ never deletes or renames, so
+ * that is the one the last boot wrote. sd_tail_scan.h decides which rows
+ * past the size belong to the file. */
+UINT _fx_directory_entry_write(FX_MEDIA *media_ptr, FX_DIR_ENTRY *entry_ptr);
+UINT _fx_utility_FAT_entry_read(FX_MEDIA *media_ptr, ULONG cluster, ULONG *entry_ptr);
+UINT _fx_utility_FAT_entry_write(FX_MEDIA *media_ptr, ULONG cluster, ULONG next_cluster);
+#define SD_TAIL_PRIME_SECTORS 16U
+/* Debugger counters: logs whose tail was recovered, bytes recovered, and
+ * logs left as they were after an error (ARCHIVE stays set: next boot). */
+volatile uint32_t g_sd_tail_files, g_sd_tail_bytes, g_sd_tail_errors;
+
+/* Feed the scan the last rows before the recorded size, from the cluster the
+ * open handle stands in and, when that holds little, the cluster before it if
+ * the chain runs through it. Seeking back would walk the chain from the first
+ * cluster again. Returns the bytes left in front of the buffer. */
+static size_t sd_tail_prime(FX_FILE *file, UCHAR *buffer, sd_tail_scan_t *scan, const char *name)
+{
+  FX_MEDIA *media = &g_sd_media;
+  const ULONG bps = media->fx_media_bytes_per_sector, spc = media->fx_media_sectors_per_cluster;
+  const ULONG base = (ULONG)media->fx_media_data_sector_start;
+  const uint64_t size = file->fx_file_current_file_size;
+  const ULONG cluster = file->fx_file_current_physical_cluster;
+  const uint64_t into = (uint64_t)file->fx_file_current_relative_sector * bps + file->fx_file_current_logical_offset;
+  sd_tail_scan_begin(scan, size, size, name);
+  if (size == 0U || into > size || cluster < FX_FAT_ENTRY_START) return 0U;
+  ULONG first = 0U, count = 0U, before = 0U, next = 0U;
+  if (into != 0U) {
+    const ULONG last = (ULONG)((into - 1U) / bps);
+    first = last + 1U > SD_TAIL_PRIME_SECTORS ? last + 1U - SD_TAIL_PRIME_SECTORS : 0U;
+    count = last + 1U - first;
+  }
+  if (first == 0U && count < SD_TAIL_PRIME_SECTORS && size > into && cluster > FX_FAT_ENTRY_START &&
+      _fx_utility_FAT_entry_read(media, cluster - 1U, &next) == FX_SUCCESS && next == cluster) {
+    before = SD_TAIL_PRIME_SECTORS - count;
+    if (before > spc) before = spc;
+    if ((uint64_t)before * bps > size - into) before = (ULONG)((size - into) / bps);
+  }
+  size_t held = 0U;
+  for (ULONG i = 0U; i < before + count; ++i, held += bps) {
+    const ULONG sector = i < before ? base + (cluster - 1U - FX_FAT_ENTRY_START) * spc + spc - before + i
+                                    : base + (cluster - FX_FAT_ENTRY_START) * spc + first + (i - before);
+    if (fx_media_read(media, sector, buffer + held) != FX_SUCCESS) return 0U;
+  }
+  if (count != 0U) held -= (size_t)((uint64_t)(first + count) * bps - into); /* past the size */
+  if (held == 0U) return 0U;
+  sd_tail_scan_begin(scan, size - held, size, name);
+  const size_t used = sd_tail_scan_feed(scan, (const char *)buffer, held);
+  memmove(buffer, buffer + used, held - used);
+  return held - used;
+}
+
+/* Set the size to `keep` and release the clusters past it, in an order that
+ * a second power loss cannot break: the chain end first, then the entry
+ * (size, ARCHIVE cleared), then the clusters past the end, which until then
+ * are only lost clusters. fx_file_truncate_release writes all of it in one
+ * flush whose FAT sectors can reach the card in any order, and a cut there
+ * left a chain into free clusters (FX_FILE_CORRUPT). `physical`/`relative`
+ * are the handle's cluster at the recorded size, at or before `keep`. */
+static UINT sd_tail_release(FX_FILE *file, uint64_t keep, ULONG physical, ULONG relative)
+{
+  FX_MEDIA *media = &g_sd_media;
+  const uint64_t bytes = (uint64_t)media->fx_media_bytes_per_sector * media->fx_media_sectors_per_cluster;
+  const ULONG end = keep != 0U ? (ULONG)((keep - 1U) / bytes) : 0U, limit = media->fx_media_total_clusters;
+  ULONG cluster = physical, next = 0U;
+  UINT status = FX_SUCCESS;
+  if (keep == 0U || relative > end) return FX_FILE_CORRUPT;
+  for (ULONG k = relative; k < end && status == FX_SUCCESS; ++k) {
+    status = _fx_utility_FAT_entry_read(media, cluster, &next);
+    if (status == FX_SUCCESS && (next < FX_FAT_ENTRY_START || next >= media->fx_media_fat_reserved)) status = FX_FILE_CORRUPT;
+    cluster = next;
+  }
+  if (status == FX_SUCCESS) status = _fx_utility_FAT_entry_read(media, cluster, &next);
+  const uint8_t tail = status == FX_SUCCESS && next >= FX_FAT_ENTRY_START && next < media->fx_media_fat_reserved;
+  if (tail) status = _fx_utility_FAT_entry_write(media, cluster, media->fx_media_fat_last);
+  if (tail && status == FX_SUCCESS) status = fx_media_flush(media);
+  if (status == FX_SUCCESS) {
+    file->fx_file_dir_entry.fx_dir_entry_file_size = keep;
+    status = _fx_directory_entry_write(media, &file->fx_file_dir_entry);
+  }
+  if (status == FX_SUCCESS) status = fx_media_flush(media);
+  for (ULONG n = 0U; tail && status == FX_SUCCESS && n < limit; ++n) {
+    cluster = next;
+    status = _fx_utility_FAT_entry_read(media, cluster, &next);
+    if (status == FX_SUCCESS) status = _fx_utility_FAT_entry_write(media, cluster, FX_FREE_CLUSTER);
+    if (status == FX_SUCCESS) ++media->fx_media_available_clusters;
+    if (next < FX_FAT_ENTRY_START || next >= media->fx_media_fat_reserved) break;
+  }
+  return status;
+}
+
+static void sd_recover_log_tail(const char *path, const char *name)
+{
+  FX_FILE *file = &g_sd_launch_log.file;
+  UCHAR *buffer = g_sd_launch_log.buffer;
+  if (fx_file_open(&g_sd_media, file, (CHAR *)path, FX_OPEN_FOR_WRITE) != FX_SUCCESS) { ++g_sd_tail_errors; return; }
+  const uint64_t size = file->fx_file_current_file_size, available = file->fx_file_current_available_size;
+  uint64_t keep = size;
+  UINT status = FX_SUCCESS;
+  uint8_t written = 0U;
+  file->fx_file_dir_entry.fx_dir_entry_attributes &= (UCHAR)~FX_ARCHIVE;
+  if (available > size) {
+    /* Positioned at the size: sd_tail_release walks on from this cluster,
+     * not from the first one. */
+    const ULONG physical = file->fx_file_current_physical_cluster, relative = file->fx_file_current_relative_cluster;
+    const ULONG64 sector = file->fx_file_current_logical_sector, offset = file->fx_file_current_file_offset;
+    const ULONG relative_sector = file->fx_file_current_relative_sector;
+    const ULONG logical_offset = file->fx_file_current_logical_offset;
+    sd_tail_scan_t scan;
+    size_t held = sd_tail_prime(file, buffer, &scan, name);
+    file->fx_file_current_file_size = available; /* read on past the size */
+    while (!scan.done) {
+      ULONG got = 0U;
+      status = fx_file_read(file, buffer + held, (ULONG)(sizeof(g_sd_launch_log.buffer) - held), &got);
+      if (status == FX_END_OF_FILE) { status = FX_SUCCESS; break; }
+      if (status != FX_SUCCESS || got == 0U) break;
+      held += got;
+      const size_t used = sd_tail_scan_feed(&scan, (const char *)buffer, held);
+      held -= used;
+      memmove(buffer, buffer + used, held);
+    }
+    keep = scan.commit;
+    file->fx_file_current_physical_cluster = physical; file->fx_file_current_relative_cluster = relative;
+    file->fx_file_current_logical_sector = sector; file->fx_file_current_file_offset = offset;
+    file->fx_file_current_relative_sector = relative_sector; file->fx_file_current_logical_offset = logical_offset;
+    /* A read error keeps the file as it was, ARCHIVE included: next boot. */
+    if (status == FX_SUCCESS) { status = sd_tail_release(file, keep, physical, relative); written = 1U; }
+  }
+  if (status == FX_SUCCESS && !written) {
+    file->fx_file_dir_entry.fx_dir_entry_file_size = keep;
+    status = _fx_directory_entry_write(&g_sd_media, &file->fx_file_dir_entry);
+  }
+  file->fx_file_modified = FX_FALSE; /* the entry is written; keep its times */
+  (void)fx_file_close(file);
+  if (status != FX_SUCCESS) { ++g_sd_tail_errors; return; }
+  if (keep > size) { ++g_sd_tail_files; g_sd_tail_bytes += (uint32_t)(keep - size); }
+}
+
+static uint8_t sd_tail_log_name(const CHAR *name)
+{
+  const size_t length = strlen(name);
+  return length > 7U && strncmp(name, "DAQ", 3U) == 0 && strcmp(name + length - 4U, ".CSV") == 0;
+}
+
+static void sd_recover_log_tails(void)
+{
+  static const char *const folders[] = {"/UTC", "/NO_UTC", "/LAUNCH"};
+  if (g_sd_regular_log.open || g_sd_launch_log.open) return;
+  for (unsigned i = 0U; i < sizeof(folders) / sizeof(folders[0]); ++i) {
+    CHAR name[FX_MAX_LONG_NAME_LEN], newest[FX_MAX_LONG_NAME_LEN];
+    UINT attributes = 0U, newest_attributes = 0U, year, month, day, hour, minute, second;
+    ULONG size;
+    newest[0] = '\0';
+    if (fx_directory_default_set(&g_sd_media, (CHAR *)folders[i]) != FX_SUCCESS) {
+      (void)fx_directory_default_set(&g_sd_media, FX_NULL);
+      continue;
+    }
+    UINT status = fx_directory_first_full_entry_find(&g_sd_media, name, &attributes, &size,
+                                                     &year, &month, &day, &hour, &minute, &second);
+    while (status == FX_SUCCESS) {
+      name[FX_MAX_LONG_NAME_LEN - 1U] = '\0';
+      if ((attributes & (FX_DIRECTORY | FX_VOLUME)) == 0U && sd_tail_log_name(name)) {
+        memcpy(newest, name, sizeof(newest)); newest_attributes = attributes;
+      }
+      status = fx_directory_next_full_entry_find(&g_sd_media, name, &attributes, &size,
+                                                 &year, &month, &day, &hour, &minute, &second);
+    }
+    (void)fx_directory_default_set(&g_sd_media, FX_NULL);
+    if (status != FX_NO_MORE_ENTRIES) { ++g_sd_tail_errors; continue; }
+    char path[72];
+    const int length = snprintf(path, sizeof(path), "%s/%s", folders[i], newest);
+    if (newest[0] != '\0' && (newest_attributes & FX_ARCHIVE) != 0U && length > 0 && (size_t)length < sizeof(path))
+      sd_recover_log_tail(path, newest);
+  }
+  if (sd_media_flush() != FX_SUCCESS) ++g_sd_tail_errors;
+}
+/* ---- End of power-loss tail recovery ---- */
+
 static UINT sd_mount_or_provision(void)
 {
   UINT status = fx_media_open(&g_sd_media, "DAQ SD", sd_filex_driver, FX_NULL,
@@ -1407,6 +1666,8 @@ static UINT sd_mount_or_provision(void)
     status = fx_media_volume_set(&g_sd_media, "SEDS_DAQ");
     if (status == FX_SUCCESS) status = sd_media_flush();
     if (status != FX_SUCCESS) (void)fx_media_close(&g_sd_media);
+    /* Rows the last boot wrote after its last sync (power loss). */
+    else sd_recover_log_tails();
     return status;
   }
   if (status == FX_SUCCESS) (void)fx_media_close(&g_sd_media);
@@ -2287,6 +2548,8 @@ void sd_card_writer_thread_entry(ULONG initial_input)
       sd_update_filesystem_clock();
       if ((sd_log_flush(&g_sd_regular_log) == FX_SUCCESS) &&
           (sd_log_flush(&g_sd_launch_log) == FX_SUCCESS) &&
+          (sd_reserve_at_sync(&g_sd_regular_log) == FX_SUCCESS) &&
+          (sd_reserve_at_sync(&g_sd_launch_log) == FX_SUCCESS) &&
           (sd_media_flush() == FX_SUCCESS))
       {
         g_sd_launch_flush_pending = 0U;

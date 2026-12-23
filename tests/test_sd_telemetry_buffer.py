@@ -24,7 +24,7 @@ typedef uint32_t ULONG;
 typedef unsigned char UCHAR;
 enum {FX_SUCCESS=0,FX_PTR_ERROR=1,FX_IO_ERROR=2};
 #include "daq_calibration.h"
-typedef struct { ULONG fx_file_current_file_offset; } FX_FILE;
+typedef struct { ULONG fx_file_current_file_offset, fx_file_total_clusters; } FX_FILE;
 ''' + log_type + r'''
 static sd_log_t g_log = {.open = 1U};
 static FX_FILE *const g_sd_telemetry_file = &g_log.file;
@@ -32,6 +32,9 @@ static unsigned g_sd_write_error_count, calls, fail, reserve_fail;
 static char disk[20000];
 static size_t written;
 static UINT sd_prepare_file_space(sd_log_t *l,size_t n) {(void)l;(void)n;return reserve_fail?FX_IO_ERROR:0;}
+static UINT sd_media_flush_fat(void) { return 0; }
+static uint32_t sd_raw_backlog_records(void) { return 0; }
+#define SD_OPTIONAL_RAW_BACKLOG_LIMIT 256U
 static UINT fx_file_seek(FX_FILE *f, ULONG offset) { f->fx_file_current_file_offset=offset; return 0; }
 static UINT fx_file_write(FX_FILE *f, void *p, ULONG bytes) {
   assert(f==g_sd_telemetry_file && bytes && bytes<=sizeof(g_log.buffer));

@@ -581,8 +581,10 @@ firmware revision is informational.
 - Each open log stages rows in a 16 KiB aligned buffer. The media is flushed
   every second, on file open and close, and on a power-loss notice (VMAIN
   ≤ 8.5 V).
-- **On power loss** the unflushed tail is lost: up to about 1 s of rows plus
-  the queued raw records.
+- **On power loss** the queued raw records, the staged rows and the write in
+  flight are lost: about 80 ms of rows at 3640/s in the model, at most a
+  card stall. Rows written after the last sync are read back at the next
+  boot (`docs/sd-write-path.md`, "Power loss").
 - **Optional rows** (scalar snapshots and non-essential raw channels) are shed
   once the raw backlog exceeds 500 ms at 1.5× the nominal rate
   (`SD_OPTIONAL_RAW_ADMIT_LIMIT`). The fast pair, KG50 and supply are

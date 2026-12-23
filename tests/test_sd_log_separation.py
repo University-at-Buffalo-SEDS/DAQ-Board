@@ -35,7 +35,7 @@ typedef unsigned UINT; typedef uint32_t ULONG; typedef unsigned char UCHAR; type
 #define FX_SUCCESS 0U
 #define FX_IO_ERROR 1U
 #define FX_PTR_ERROR 2U
-typedef struct { uint64_t fx_file_current_file_size, fx_file_current_file_offset; unsigned id; } FX_FILE;
+typedef struct { uint64_t fx_file_current_file_size, fx_file_current_file_offset; unsigned id; uint32_t fx_file_total_clusters; } FX_FILE;
 typedef struct { daq_calibration_t calibration; char line[64]; unsigned len; uint64_t session; } sd_line_slot_t;
 """ + log_type + r"""
 static sd_log_t g_sd_regular_log, g_sd_launch_log;
@@ -45,6 +45,9 @@ static unsigned regular_opens, launch_opens, closes, rows, notes, fail_write, fa
 static unsigned rows_in[2][16]; /* [launch][key] */
 static unsigned next_id = 1;
 static UINT sd_media_flush(void) { return 0; }
+static UINT sd_media_flush_fat(void) { return 0; }
+static uint32_t sd_raw_backlog_records(void) { return 0; }
+#define SD_OPTIONAL_RAW_BACKLOG_LIMIT 256U
 static UINT sd_prepare_file_space(sd_log_t *log, size_t n) { (void)log; (void)n; return 0; }
 static UINT fx_file_seek(FX_FILE *f, ULONG o) { f->fx_file_current_file_offset = o; return 0; }
 static UINT fx_file_write(FX_FILE *f, VOID *data, ULONG len) {

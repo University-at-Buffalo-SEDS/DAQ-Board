@@ -130,7 +130,9 @@ typedef struct {
   UCHAR fx_dir_entry_created_time_ms;
   UINT fx_dir_entry_created_time, fx_dir_entry_created_date, fx_dir_entry_last_accessed_date;
   UINT fx_dir_entry_time, fx_dir_entry_date;
+  UCHAR fx_dir_entry_attributes;
 } FX_DIR_ENTRY;
+#define FX_ARCHIVE 0x20U
 typedef struct { FX_DIR_ENTRY fx_file_dir_entry; UCHAR fx_file_modified, model_open; } FX_FILE;
 typedef struct { FX_FILE file; char name[64]; uint64_t key, created_ms; uint8_t open; } sd_log_t;
 static sd_log_t g_sd_regular_log, g_sd_launch_log;
@@ -153,7 +155,7 @@ static int slot(const FX_FILE *f) { return f == &g_sd_launch_log.file; }
 static void entry_write(FX_FILE *f) { disk[slot(f)] = f->fx_file_dir_entry; ++disk_writes[slot(f)]; }
 /* _fx_directory_free_search + _fx_file_create, then fx_file_open. */
 static void model_create(FX_FILE *f) {
-  FX_DIR_ENTRY e = {0, sys_time, sys_date, sys_date, sys_time, sys_date};
+  FX_DIR_ENTRY e = {0, sys_time, sys_date, sys_date, sys_time, sys_date, FX_ARCHIVE};
   f->fx_file_dir_entry = e; f->fx_file_modified = FX_FALSE; f->model_open = 1U; entry_write(f);
 }
 static void model_write(FX_FILE *f) { f->fx_file_modified = FX_TRUE; }
@@ -283,7 +285,11 @@ class FatStampLifecycleTests(unittest.TestCase):
         self.run_model({}, r'''
   mono = 1000; open_log(&g_sd_regular_log);
   for (mono = 2000; mono < 600000; mono += 1000) writer_turn(1); /* ten minutes */
+  /* ARCHIVE stays set while the log is open: a power loss leaves it for the
+   * next mount's tail recovery. A clean close clears it. */
+  assert(disk[0].fx_dir_entry_attributes & FX_ARCHIVE);
   assert(sd_close_file(&g_sd_regular_log) == FX_SUCCESS);
+  assert(!(disk[0].fx_dir_entry_attributes & FX_ARCHIVE));
   /* FX_NO_TIMER: the sentinel does not drift with uptime. */
   assert(CREATED(0) == (33U << 16) && MODIFIED(0) == (33U << 16) && clock_sets == 0);
 ''')

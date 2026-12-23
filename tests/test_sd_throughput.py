@@ -161,11 +161,15 @@ class SdThroughputTest(unittest.TestCase):
         result = self.run_model(OFFER_RAW_HZ=OFFERED, STALL_MS=400, STALL_PERIOD_MS=4000)
         self.assert_no_loss(result)
         self.assertGreaterEqual(result['stalls'], 4, result['text'])
-        self.assertGreaterEqual(result['max_write_ms'], 400, result['text'])
+        # The writer waits out a whole stall, in a data write or in the FAT
+        # write that follows a write into a new cluster.
+        self.assertGreaterEqual(max(result['max_write_ms'], result['max_flush_ms']), 400, result['text'])
         # Whole sectors leave in large in-place commands, not 4 KiB (8-sector)
         # pieces. 15.9 with the 10 Hz snapshot bursts; 16+ with the former
         # steady 500 rows/s of load-cell copies.
-        self.assertGreaterEqual(result['sectors_per_write'], 14.0, result['text'])
+        # (Data commands: the FAT that follows a write into a new cluster adds
+        # single-sector commands, about two per 32 KiB.)
+        self.assertGreaterEqual(result['data_sectors_per_write'], 14.0, result['text'])
 
     def test_one_and_a_half_times_offered_rate_across_card_latencies(self):
         # 1.5x the offered rate up to 10 ms per card command. The slowest
@@ -242,6 +246,48 @@ class SdThroughputTest(unittest.TestCase):
         self.assertFalse([line for line in scalar if b'kg1000_window_input_v' in line])
         self.assertTrue([line for line in scalar if b',kg1000_window_v,' in line])
         self.assertEqual(len(scalar), mixed['offered_scalar'] - mixed['line_dropped'] + 1)  # + warm-up row
+
+
+    def test_power_loss_window_at_3640_records_per_second(self):
+        # What a power cut at any instant would lose, measured every 1 ms of
+        # the load: "sync" is the file up to the last synced size (the former
+        # writer), "tail" is the file as boot-time tail recovery rebuilds it,
+        # up to the last write whose programming finished and whose clusters
+        # the card's FAT links. docs/sd-write-path.md "Power loss".
+        steady = self.run_model(OFFER_RAW_HZ=3640, STALL_MS=0)
+        self.assert_no_loss(steady)
+        text = steady['text']
+        self.assertGreaterEqual(steady['loss_sync_ms_max'], 1000, text)
+        self.assertLessEqual(steady['loss_tail_ms_max'], 150, text)
+        self.assertLessEqual(steady['loss_tail_records_max'], 600, text)
+        # A 400 ms card stall bounds the window; it is no longer the sync period.
+        stalled = self.run_model(OFFER_RAW_HZ=3640, STALL_MS=400, STALL_PERIOD_MS=4000)
+        self.assert_no_loss(stalled)
+        self.assertLessEqual(stalled['loss_tail_ms_max'], 650, stalled['text'])
+        self.assertLessEqual(stalled['loss_tail_ms_mean'], 150, stalled['text'])
+
+    def test_power_cut_then_boot_recovers_every_programmed_row(self):
+        for defines in ({'POWER_CUT_MS': 7350, 'STALL_MS': 0},
+                        {'POWER_CUT_MS': 12900, 'STALL_MS': 400, 'STALL_PERIOD_MS': 4000}):
+            with self.subTest(**defines):
+                cut = self.run_model(OFFER_RAW_HZ=3640, **defines)
+                text = cut['text']
+                self.assertEqual((cut['cut_verify'], cut['cut_bad'], cut['tail_errors']), (0, 0, 0), text)
+                self.assertEqual(cut['tail_files'], 1, text)
+                self.assertEqual(cut['cut_rows_recovered'], cut['cut_rows_programmed'], text)
+                self.assertGreater(cut['cut_rows_recovered'], cut['cut_rows_synced'], text)
+
+    def test_boot_after_power_loss_on_a_large_log(self):
+        # The newest log was left open with 1 GiB in it: the mount walks its
+        # FAT chain twice before logging starts. Only optional rows may shed.
+        result = self.run_model(OFFER_RAW_HZ=3640, STALL_MS=0, BOOT_LOAD=1, PREPOPULATE_OPEN_MB=1024)
+        text = result['text']
+        self.assertEqual((result['drained'], result['write_errors'], result['verify']), (1, 0, 0), text)
+        self.assertEqual(result['raw_dropped'], result['drop_optional_shed'], text)
+        self.assertEqual(result['essential_telemetry_dropped'], 0, text)
+        # Its tail past the size is blank: scanned and released, nothing to add.
+        self.assertEqual((result['tail_files'], result['tail_errors']), (0, 0), text)
+        self.assertLessEqual(result['mount_ms'], 400, text)
 
 
 if __name__ == '__main__':

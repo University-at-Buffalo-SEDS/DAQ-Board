@@ -162,10 +162,10 @@ in 2 MiB increments, topping up below
 256 KiB only while the raw backlog is low, unless the next write already needs
 space. File size remains the actual CSV length. The ordinary once-per-second
 media flush and both FAT copies remain enabled. A normal close uses
-`fx_file_truncate_release` to free the unwritten reserve. An unclean power loss
-can leave up to 2.25 MiB of reserved tail per open log, plus cluster rounding,
-until filesystem repair;
-existing logs are not rewritten or automatically formatted. A fragmented-card
+`fx_file_truncate_release` to free the unwritten reserve. After an unclean
+power loss, the next mount reads back the rows written since the last sync
+and releases the rest of the reserve (`docs/sd-write-path.md`, "Power loss");
+existing logs are not otherwise rewritten or automatically formatted. A fragmented-card
 `FX_NO_MORE_SPACE` disables that file's reservation hint and leaves normal writes
 enabled. Genuine I/O errors preserve buffered data for retry. Preallocation
 attempts/fallbacks/errors and its maximum observed latency have separate counters.

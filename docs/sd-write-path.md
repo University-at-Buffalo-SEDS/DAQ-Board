@@ -165,16 +165,158 @@ Words 1-5 add up to `BOARD_HEALTH` word 18.
 
 ## Power loss
 
-The loss window is the data since the last successful sync: 1 s while the
-writer keeps up, at most 5 s while it catches up after a stall. That covers:
+Rows written after the last sync are already in the file's own clusters, and
+the next boot reads them back. Whether a cut finds them linked depends on the
+FAT write that follows each write into a new cluster, and that write waits
+while the raw backlog is above 256 records. Model bounds at 3640 records/s
+(details below), counting from the newest row a cut keeps:
 
-- up to 16 KiB staged per open log (about 50 ms at the bench rate);
-- data already on the card whose FAT and directory size update waits for the
-  sync;
-- records still queued in the RAM pools, which can be up to about 3 s when a
-  card stall delays the sync.
+- about 80 ms normally;
+- about 0.5 s with 400 ms card stalls;
+- about 2.2 s with slow (100-250 ms) metadata writes;
+- under a sustained backlog the FAT writes wait for the sync, which can be
+  deferred to 5 s: the former worst case, about 5 s plus the RAM queue.
 
-A power-loss notice syncs immediately.
+**While writing:**
+
+- **FAT before or right after data.** A write that links new clusters
+  (`fx_file_write` growing the file, the build default) is followed by a FAT
+  write (`sd_media_flush_fat`). With preallocation on, the FAT is written
+  after each `fx_file_allocate`, before data goes into the reserve, and each
+  sync keeps a whole 2 MiB reserve ahead (`sd_reserve_at_sync`). The FAT
+  write is skipped while the raw backlog is above 256 records; the next
+  write or the sync then takes it along. This keeps a card with slow FAT
+  writes at its former throughput.
+- **The partial sector.** FileX keeps a partial-sector write in its cache.
+  The first aligned write after a sync completes the sync's partial sector,
+  and that sector goes to the card at once. The rows after a sync then start
+  on the card at the recorded size.
+- `sd_media_flush_fat` writes the FAT and FileX's dirty cached sectors. It
+  does not write the open logs' directory entries or FSINFO. The size on the
+  card therefore stays at the last sync, which always ends on a whole row.
+- **ARCHIVE marks an open log.** FileX sets it at creation; a clean close
+  clears it.
+
+**At boot** (`sd_recover_log_tails`, first mount of a provisioned card, before
+any log opens):
+
+- For `/UTC`, `/NO_UTC` and `/LAUNCH`, it takes the newest `DAQ*.CSV`. The
+  DAQ never deletes or renames, so that is the file the last boot wrote.
+- Only a file with ARCHIVE set and allocated space past its recorded size
+  is scanned.
+- The scan (`Core/Inc/sd_tail_scan.h`) first reads up to 8 KiB before the size
+  to learn where the file stands. Then it reads on, past the size, one whole
+  CRLF row at a time.
+- A row is accepted only if it continues the file:
+  - 13 fields, digits where digits belong, a known `time_source`;
+  - uptime ticks that match `monotonic_ms`;
+  - local rows: timestamp equal to `monotonic_ms`;
+  - network rows: after 2020, and at the file's own UTC offset within 2 s;
+  - raw rows: `record_sequence` +1 to +65536, and `monotonic_ms` not more than
+    250 ms back;
+  - other rows: `monotonic_ms` within 10 s, and the scalar sequence within a
+    window.
+- `# calibration` lines and VB rows pass only when a DAQ row after them is
+  accepted.
+- The first row that does not continue ends the scan: a torn sector, zeros,
+  or an older boot's rows in reused clusters.
+- The size is set to the end of the last accepted DAQ row, and the clusters
+  past it are released (`sd_tail_release`), in an order a second power loss
+  cannot break:
+  1. the chain end at the last kept cluster;
+  2. the entry: size, ARCHIVE cleared, dates kept;
+  3. the clusters past the end, which until then are only lost clusters.
+
+  `fx_file_truncate_release` writes all of this in one flush, whose FAT
+  sectors can reach the card in any order. In the host test, a cut inside
+  that flush left the chain pointing into free clusters, and the file failed
+  to open (`FX_FILE_CORRUPT`).
+- A read error or a broken chain leaves the file as it was, ARCHIVE
+  included, for the next boot. The other folders are still recovered.
+- A read error leaves the file as it was, ARCHIVE included, for the next boot.
+- Debugger counters: `g_sd_tail_files`, `g_sd_tail_bytes`, `g_sd_tail_errors`.
+- The scan borrows the launch log's handle and its 16 KiB staging buffer. It
+  adds no RAM buffer.
+
+Every reader (station SD import, SD merge, FlightForge) then sees the whole
+file without changes.
+
+**What a cut still loses:**
+
+- records queued in the RAM pools;
+- up to 16 KiB staged per open log, plus the last partial sector;
+- the write in flight and, for a write into a new cluster, until its FAT
+  write is done;
+- while the backlog is above 256 records, the clusters linked since the last
+  FAT write.
+
+The 5 s sync deferral widens the window only while the backlog holds the FAT
+writes back. A power-loss notice still syncs at once.
+
+**Limits:**
+
+- In a `/NO_UTC` (local-time) file, rows of an older boot that continue its
+  sequence and uptime exactly would be accepted. Network-time files compare
+  UTC as well.
+- A network time step of 2 s or more ends the scan at the step. The writer
+  syncs at such a step anyway.
+- Boot cost after a power loss: opening the file walks its whole FAT chain,
+  about one FAT sector per 4 MiB of file. Releasing the tail walks only from
+  the recorded size. In the model, a 1 GiB open log adds about 120 ms to the
+  mount, and a 3 GiB part about 230 ms. Records offered during that time are
+  queued; at 3640/s only optional channels were shed (118 and 446 of
+  72,800).
+- Boot cost on every first mount, even after a clean shutdown: the walk reads
+  every entry of `/UTC`, `/NO_UTC` and `/LAUNCH` to find the newest log. That
+  is about one directory sector per 5 long-named files. In the model, 2000
+  logs add about 100 ms to the mount, about 50 µs per file. On a card with a
+  0.3-1 ms single-sector read, that would be about 0.1-0.4 s per 2000 logs.
+
+**Model** (`tests/test_sd_throughput.py`, 3640 raw records/s, 6 ms per
+command; a cut at any 1 ms instant of the load):
+
+| Case | Before (origin/dev 142c54e): last sync | After: tail recovery |
+|---|---|---|
+| No stalls, age of newest kept row, max / mean | 1119 / 580 ms | 77 / 38 ms |
+| No stalls, records lost, max / mean | 4070 / 2110 | 281 / 139 |
+| 400 ms stall every 4 s, max / mean | 1505 / 631 ms | 538 / 79 ms |
+| 10-30 ms per metadata write, max / mean | 1421 / 763 ms | 333 / 114 ms |
+| 100-250 ms per metadata write, max / mean | 3685 / 2127 ms | 2183 / 1116 ms |
+| 5460/s, 400 ms stalls, max / mean | 1508 / 659 ms | 679 / 95 ms |
+
+`POWER_CUT_MS` cuts power in the model: writes whose programming has not
+finished are undone, FileX is dropped, and the production mount and recovery
+run again. At 3640/s, cuts at 5.0 s, 7.35 s and 9.87 s, at 12.9 s with 400 ms
+stalls, and at 8.8 s with 100-250 ms metadata writes recovered exactly the
+rows whose bytes were programmed and linked (18,017, 26,649, 35,721, 46,861
+and 26,673 raw rows), against 14,586, 25,844, 33,356, 46,541 and 20,214 at the
+last sync. Recovery took 32-40 ms of mount time (0.7 s with slow metadata
+writes). The FileX test
+`tests/test_sd_tail_recovery.py` covers more cases with 512 B and 32 KiB
+clusters, on clusters seeded with an older boot's rows that continue the new
+file's sequences:
+
+- cuts with and without preallocation;
+- a torn last write;
+- a log never synced after its header;
+- a `/NO_UTC` log;
+- closed logs and logs closed by the former firmware;
+- negative controls without the FAT or head-sector writes.
+
+**Cost:** about two single-sector FAT commands per 32 KiB of data. In the
+model at 3640/s, commands went from 929 to 1322 in 20 s; data commands stay
+at about 20 sectors each. Optional channels shed, before / after, of the
+offered raw records (no protected record was lost in any case):
+
+| Case | Before | After |
+|---|---|---|
+| 2930/s or 3640/s, no stalls; 3640/s and 5460/s with 400 ms stalls | 0 | 0 |
+| 2930/s, 100-250 ms metadata writes | 2887 / 58,600 | 3449 / 58,600 |
+| 3640/s, same | 6014 / 72,800 | 6361 / 72,800 |
+| 3640/s, 250 ms metadata writes | 9162 / 72,800 | 9653 / 72,800 |
+| 3640/s, metadata stalls and a 400 ms data stall every 4 s | 7786 / 72,800 | 7685 / 72,800 |
+| Boot, 2000 old files / card initialization 1 s | 0 / 810 | 0 / 817 |
+| Boot after a power loss, open 1 GiB / 3 GiB log | 0 / 102 | 118 / 446 |
 
 The partial last sector written by a sync is rewritten once by the next aligned
 write. The former writer rewrote such a sector on every 4 KiB batch, about 50
@@ -201,6 +343,10 @@ firmware is unchanged in total size:
 
 - RAM: 785,136 of 786,432 B (1,296 B free);
 - flash: 894,032 of 1,900,032 B (47%).
+
+Power-loss tail recovery (release build, before / after): RAM 769,712 B
+both (97.87%; the scan reuses the launch log's handle and staging buffer);
+flash 956,472 / 960,472 B (+4,000 B).
 
 ## Throughput model and test
 
@@ -238,8 +384,10 @@ per command at 2410/s.
 More harness knobs (compile-time defines):
 
 - `SYNC_STALL_MIN_MS`/`SYNC_STALL_MAX_MS`: every write issued inside
-  `fx_media_flush` (FAT copies, FSINFO, directory entries) holds the card
+  `fx_media_flush` (FAT copies, FSINFO, directory entries, and since tail
+  recovery the FAT write after a write into a new cluster) holds the card
   busy for a further random 100-250 ms, for example;
+- `POWER_CUT_MS` and `PREPOPULATE_OPEN_MB`: see "Power loss";
 - `BOOT_LOAD=1` offers records from power-up, before the card is mounted;
   `CARD_INIT_MS` delays card initialization; `PREPOPULATE_FILES` puts that
   many earlier logs in `/NO_UTC`; `IO_OVERHEAD_US` adds a per-command cost.

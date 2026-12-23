@@ -37,6 +37,9 @@ static UINT fx_media_volume_set(unsigned *media,const char *label){assert(media=
 static UINT fx_media_flush(unsigned *media){assert(media==&g_sd_media);flushes++;return flush_status;}
 static UINT sd_marker_exists(void){markers++;return marker_status;}
 static UINT sd_format_and_mark(void){formats++;return FX_SUCCESS;}
+/* Power-loss tail recovery runs only on a mounted, marked card. */
+static unsigned recoveries;
+static void sd_recover_log_tails(void){assert(volumes&&flushes);recoveries++;}
 '''
 
 class RecoveryTests(unittest.TestCase):
@@ -57,7 +60,7 @@ int main(void){
  const uint32_t original[]={0x1234,0x5678,0x9abc,0xdef0};
  memcpy(hsd1.CID,original,sizeof(original));hsd1.SdCard.LogBlockNbr=123456;
  assert(sd_resume_card_media()==FX_SUCCESS);
- assert(g_sd_media_mounted&&opens==1&&markers==1&&volumes==1&&flushes==1&&!formats&&!closes);
+ assert(g_sd_media_mounted&&opens==1&&markers==1&&volumes==1&&flushes==1&&!formats&&!closes&&recoveries==1);
  assert(!memcmp(g_sd_mounted_cid,original,sizeof(original))&&g_sd_mounted_blocks==123456);
  /* Existing FileX/log objects, cached FAT bytes and pending application bytes
   * must not be closed, mounted over, formatted or advanced during recovery. */
@@ -75,7 +78,7 @@ int main(void){
  assert(sd_resume_card_media()==FX_IO_ERROR&&g_sd_card_identity_mismatches==2);
  assert(opens==1&&!closes&&!formats&&g_sd_mounted_blocks==123456);
  hsd1.SdCard.LogBlockNbr=123456;assert(sd_resume_card_media()==FX_SUCCESS);
- assert(opens==1&&!closes&&!formats&&flushes==1&&!memcmp(pending,before,sizeof(pending)));
+ assert(opens==1&&!closes&&!formats&&flushes==1&&recoveries==1&&!memcmp(pending,before,sizeof(pending)));
  assert(!memcmp(&handles,&state,sizeof(handles)));
  for(unsigned i=0;i<sizeof(g_sd_media_cache);i++)assert(g_sd_media_cache[i]==0xa5);
 }
@@ -101,8 +104,9 @@ int main(void){
  assert(sd_resume_card_media()==FX_IO_ERROR&&!formats&&!g_sd_media_mounted&&closes==2);
  volume_status=FX_SUCCESS;flush_status=FX_IO_ERROR;
  assert(sd_resume_card_media()==FX_IO_ERROR&&!formats&&!g_sd_media_mounted&&closes==3);
+ assert(!recoveries);
  flush_status=FX_SUCCESS;
- assert(sd_resume_card_media()==FX_SUCCESS&&g_sd_media_mounted&&!formats);
+ assert(sd_resume_card_media()==FX_SUCCESS&&g_sd_media_mounted&&!formats&&recoveries==1);
  unsigned open_count=opens;
  /* Subsequent peripheral recovery keeps the same open media even if another
   * physical mount would now fail, preserving dirty cache retry state. */
@@ -119,7 +123,7 @@ int main(void){
  assert(!formats&&!g_sd_media_mounted);
  open_status=FX_SUCCESS;marker_status=FX_NOT_FOUND;
  for(unsigned i=0;i<10;i++)assert(sd_resume_card_media()==FX_NOT_FOUND);
- assert(!formats&&!g_sd_media_mounted&&closes==10);
+ assert(!formats&&!g_sd_media_mounted&&closes==10&&!recoveries);
  marker_status=FX_SUCCESS;
  assert(sd_resume_card_media()==FX_SUCCESS&&g_sd_media_mounted&&!formats);
 }

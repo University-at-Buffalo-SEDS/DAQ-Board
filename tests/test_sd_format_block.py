@@ -185,6 +185,11 @@ class SdFormatBlockTests(unittest.TestCase):
         self.assertEqual(opener.count('FX_OPEN_FOR_WRITE'), 1)
         others = [sd[max(0, m.start() - 200):m.start()] for m in re.finditer('FX_OPEN_FOR_WRITE', sd)]
         others = [text for text in others if 'SD_PROVISION_MARKER' not in text]
+        # Boot-time tail recovery reopens the newest log only to set its size;
+        # it never writes file data.
+        recovery = sd[sd.index('/* ---- Power-loss tail recovery'):sd.index('/* ---- End of power-loss tail recovery')]
+        self.assertNotIn('fx_file_write', recovery)
+        others = [text for text in others if 'sd_recover_log_tail(const char *path' not in text]
         self.assertEqual(len(others), 1, others)
         self.assertEqual(sd.count('fx_file_create('), 2)
         self.assertIn('if (!log->open && sd_open_log(log, key, calibration) != FX_SUCCESS) return NULL;', sd)
