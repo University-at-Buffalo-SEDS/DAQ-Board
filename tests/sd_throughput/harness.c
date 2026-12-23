@@ -268,7 +268,7 @@ HAL_StatusTypeDef HAL_SD_WriteBlocks_DMA(SD_HandleTypeDef *h, uint8_t *data, uin
   memcpy(g_card + (uint64_t)sector * 512U, data, (size_t)count * 512U);
   g_xfer_end_us = g_now_us + CMD_US + IO_OVERHEAD_US + (uint64_t)count * 512U / BUS_BYTES_PER_US;
   uint64_t busy = PROG_FIXED_US + (uint64_t)count * 512U / PROG_BYTES_PER_US;
-  if (g_in_sync && SYNC_STALL_MAX_MS) {
+  if (g_in_sync && SYNC_STALL_MAX_MS != 0U) {
     g_sync_seed = g_sync_seed * 6364136223846793005ULL + 1442695040888963407ULL;
     const uint32_t spread = SYNC_STALL_MAX_MS - SYNC_STALL_MIN_MS + 1U;
     const uint32_t ms = SYNC_STALL_MIN_MS + (uint32_t)((g_sync_seed >> 33) % spread);
