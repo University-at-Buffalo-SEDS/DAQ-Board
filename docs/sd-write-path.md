@@ -233,7 +233,15 @@ any log opens):
   to open (`FX_FILE_CORRUPT`).
 - A read error or a broken chain leaves the file as it was, ARCHIVE
   included, for the next boot. The other folders are still recovered.
-- A read error leaves the file as it was, ARCHIVE included, for the next boot.
+- A second power cut between steps 1 and 3 (a few card commands at boot)
+  leaves the clusters past the end as lost clusters: allocated in the FAT,
+  in no file, until a chkdsk-style repair on a computer. The file itself is
+  whole. That is at most the space linked past the last row: with
+  preallocation one 2 MiB reserve plus a cluster, without it (the build
+  default) at most one 32 KiB cluster, per log and per such cut. The DAQ
+  does not reclaim them; that would need a scan of every chain on the card.
+- A size on a cluster boundary with a further cluster linked (FileX then
+  stands on that next cluster) is handled by walking from the first cluster.
 - Debugger counters: `g_sd_tail_files`, `g_sd_tail_bytes`, `g_sd_tail_errors`.
 - The scan borrows the launch log's handle and its 16 KiB staging buffer. It
   adds no RAM buffer.

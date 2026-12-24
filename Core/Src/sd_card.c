@@ -1524,7 +1524,7 @@ static size_t sd_tail_prime(FX_FILE *file, UCHAR *buffer, sd_tail_scan_t *scan, 
  * are only lost clusters. fx_file_truncate_release writes all of it in one
  * flush whose FAT sectors can reach the card in any order, and a cut there
  * left a chain into free clusters (FX_FILE_CORRUPT). `physical`/`relative`
- * are the handle's cluster at the recorded size, at or before `keep`. */
+ * are the handle's cluster at the recorded size. */
 static UINT sd_tail_release(FX_FILE *file, uint64_t keep, ULONG physical, ULONG relative)
 {
   FX_MEDIA *media = &g_sd_media;
@@ -1532,7 +1532,10 @@ static UINT sd_tail_release(FX_FILE *file, uint64_t keep, ULONG physical, ULONG 
   const ULONG end = keep != 0U ? (ULONG)((keep - 1U) / bytes) : 0U, limit = media->fx_media_total_clusters;
   ULONG cluster = physical, next = 0U;
   UINT status = FX_SUCCESS;
-  if (keep == 0U || relative > end) return FX_FILE_CORRUPT;
+  if (keep == 0U) return FX_FILE_CORRUPT;
+  /* A size on a cluster boundary with a further cluster linked: FileX stands
+   * on that next cluster, past the last kept one. Walk from the start. */
+  if (relative > end) { cluster = file->fx_file_first_physical_cluster; relative = 0U; }
   for (ULONG k = relative; k < end && status == FX_SUCCESS; ++k) {
     status = _fx_utility_FAT_entry_read(media, cluster, &next);
     if (status == FX_SUCCESS && (next < FX_FAT_ENTRY_START || next >= media->fx_media_fat_reserved)) status = FX_FILE_CORRUPT;

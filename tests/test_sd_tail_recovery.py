@@ -371,6 +371,28 @@ int main(int argc, char **argv)
   const char *c = argv[1];
   if (!strcmp(c, "cut")) scenario(c, 5U * 1024U * 1024U + 777U, 2500000U, 0);
   else if (!strcmp(c, "pulled")) pulled(argc == 4 ? atol(argv[3]) : -1);
+  else if (!strcmp(c, "boundary")) {          /* size on a cluster boundary, one more cluster linked, no rows in it */
+    boot_t b = new_boot(0);
+    OK(fx_directory_create(&g_sd_media, "/UTC"));
+    build_stream(&b, 300000U);
+    const ULONG cb = g_sd_media.fx_media_sectors_per_cluster * 512U;
+    const size_t n = stream_len / cb * cb;
+    OK(fx_file_create(&g_sd_media, (CHAR *)LOG));
+    OK(fx_file_open(&g_sd_media, log_file, (CHAR *)LOG, FX_OPEN_FOR_WRITE)); g_sd_regular_log.open = 1;
+    for (size_t at = 0; at < n; at += 16384U)
+      OK(fx_file_write(log_file, stream + at, (ULONG)(n - at < 16384U ? n - at : 16384U)));
+    OK(fx_media_flush(&g_sd_media));            /* the size on the card: n, a whole number of clusters */
+    OK(fx_file_allocate(log_file, cb));          /* the next cluster linked, then power lost */
+    log_file->fx_file_modified = FX_FALSE; OK(fx_media_flush(&g_sd_media));
+    power_cut(); mount();
+    CHECK(recorded_size(LOG) == n);
+    sd_recover_log_tails();
+    UINT attributes; CHECK(g_sd_tail_errors == 0U && g_sd_tail_files == 0U);
+    CHECK(check_file(LOG, &attributes) == n && (attributes & FX_ARCHIVE) == 0);
+    FX_FILE f; OK(fx_file_open(&g_sd_media, &f, (CHAR *)LOG, FX_OPEN_FOR_READ));
+    CHECK(f.fx_file_current_available_size == n); OK(fx_file_close(&f));   /* the extra cluster released */
+    power_cut(); mount(); sd_recover_log_tails(); CHECK(g_sd_tail_errors == 0U);
+  }
   else if (!strcmp(c, "corrupt")) {           /* a broken chain: left alone, the other folders still recovered */
     size_t expect; const uint64_t size0 = prepare_cut(LOG, 1300000U, 500000U, &expect);
     boot_t b = new_boot(1);
@@ -585,6 +607,11 @@ class SdTailRecoveryTest(unittest.TestCase):
         points = sorted({0, 1, 2, 3, total - 2, total - 1} | set(range(0, total, max(1, total // 12))))
         for fail in points:
             self.run_case('pulled', str(fail))
+
+    def test_size_on_a_cluster_boundary_with_a_further_cluster(self):
+        # FileX stands on the next cluster when the size is a whole number of
+        # clusters; recovery must still release it, not fail every boot.
+        self.run_case('boundary')
 
     def test_broken_chain_is_left_alone_and_other_logs_recover(self):
         self.run_case('corrupt')
