@@ -37,6 +37,60 @@ the factory image. `st-util` and `stlink-gdbserver` cannot erase and refuse
 unless you pass `--keep-persist`. Pass `--keep-persist` to keep the store, or
 `--erase-persist` to erase it with an app-only flash.
 
+### Power loss during a store write
+
+A power loss during a store write does not need that erase. During the boot
+phase (from `persistent_store_boot_begin` until `persistent_store_runtime_start`,
+while MAIN is the only store user) every `persistent_store_init()` first undoes
+a store write that a power loss cut off
+(`launchcore_persist_repair_interrupted_strict` in `Core/Src/persistent_store.c`):
+an interrupted provisioning, an interrupted compaction or a torn last record.
+The first call is in `persistent_store_boot_begin`, before the boot identity
+and the controls are checked; later boot-time callers run it again, which
+changes nothing on a healthy store. After the boot phase
+`persistent_store_init()` only checks (strict probe). Every value a write
+reported as stored stays; the value being written is the old or the new one.
+Before this the board refused its store after such a power loss until the
+store was erased. The Flight Computer and the Valve and Actuator boards do the
+same.
+
+A bank that holds no journal commit (an interrupted provisioning, or bytes an
+older layout left there) is erased without being refused. With no committed
+bank left the store is VIRGIN, and the boot provisions boot identity 1 exactly
+like a new part: there is no stored value to keep, and none is invented. A
+boot-time store write that fails without a power loss can also leave a torn
+record; the failed write already turned the controls off for that boot, and the
+next boot-phase `persistent_store_init()` undoes the record.
+
+Damage no interrupted write leaves (a damaged record followed by more data, a
+damaged header, equal generations, read errors) is not changed and is still
+refused: the controls stay off and `g_persistent_store_errors` counts it. The
+reason is kept in RAM for the debugger: `g_persistent_store_boot_health` is the
+LaunchCore strict health after the repair of the last boot-phase
+`persistent_store_init()` (1 virgin, 2 healthy, 3 corrupt, 4 ambiguous,
+0 unknown/read error), and `g_persistent_store_repairs` is 1 once any
+boot-phase call repaired the store (until the next restart). Nothing reports
+these over the network yet.
+
+A record that was written completely but later fails its CRC, with only erased
+flash after it, looks exactly like a torn append, so the repair drops it and
+the key reads its previous value. On the STM32U5 a changed flash quadword
+fails the ECC check instead of reading back as a valid but wrong value, so
+this is practically unreachable.
+
+Not handled yet: a power loss while a flash quadword is programmed can leave
+one that fails the ECC check. Reading it raises an NMI, and `NMI_Handler` here
+loops forever (the board is dead until the watchdog, if it already runs,
+resets it, and the next boot reads the same word). The Flight Computer and the
+Valve and Actuator boards treat such a word in a store read as damage, which
+the repair above then removes.
+
+Each boot-phase `persistent_store_init()` on a healthy store costs one strict
+probe, as before; the repair writes only when it finds an interrupted write.
+`tests/test_store_power_loss.py` runs the production store code over the
+LaunchCore journal on a model of this store (16 KiB, two 8 KiB pages, 16-byte quadword programming), cutting power at every
+program unit and erase.
+
 On Docker hosts that cannot create bridge interfaces (including the Jupiter
 validation host), prefix the command with
 `SEDS_FIRMWARE_SIM_DOCKER_NETWORK=host`. The linked test requires GroundStation
