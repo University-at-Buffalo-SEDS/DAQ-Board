@@ -10,8 +10,11 @@ clear bits, as Bootloader/storage_internal_flash.c programs them).
   FirmwareSimulator FC scenario scripts/test-fc-store-boot.py, at this board's
   program unit) boot with the store ready and every committed value kept.
 - Power is cut at every program unit and sector erase of a run of boots and
-  writes, with the unit or sector in progress left half done. The next boot is
-  always ready and keeps the last committed values.
+  writes, with the unit or sector in progress left half done (a page erase
+  leaves its first or its last half erased), and again at every program unit
+  and erase of the repair at the next start. The boot after that is always
+  ready and keeps the last committed values. Programming a unit that is not
+  erased fails (all zeros excepted), as on the flash.
 - A store damaged in a way no interrupted write leaves is still refused at boot,
   left unchanged, and the reason (LaunchCore health) is kept for diagnostics.
 
@@ -143,7 +146,8 @@ static launchcore_storage_status_t media_erase(uint32_t a, uint32_t n)
     for (uint32_t s = 0; s < n; s += BANK_SIZE) {
         const int c = cut();
         if (c == 1) return LAUNCHCORE_STORAGE_ERR_ERASE;
-        ++erases; memset(disk + (a - BASE) + s, 0xFF, c == 2 ? BANK_SIZE / 2 : BANK_SIZE);
+        ++erases; /* a cut erase leaves its first or its last half erased */
+        memset(disk + (a - BASE) + s + (c == 2 && (cut_at & 1) ? BANK_SIZE / 2 : 0), 0xFF, c == 2 ? BANK_SIZE / 2 : BANK_SIZE);
         if (c) return LAUNCHCORE_STORAGE_ERR_ERASE;
     }
     return LAUNCHCORE_STORAGE_OK;
@@ -155,6 +159,8 @@ static launchcore_storage_status_t media_write(uint32_t a, const void *p, uint32
     const uint8_t *src = p; uint8_t *dst = disk + (a - BASE);
     for (uint32_t o = 0; o < n; o += UNIT) {
         uint8_t unit[UNIT]; memset(unit, 0xFF, UNIT); memcpy(unit, src + o, n - o > UNIT ? UNIT : n - o);
+        static const uint8_t erased[UNIT] = {[0 ... UNIT - 1] = 0xFF}, zero[UNIT];
+        if (memcmp(dst + o, erased, UNIT) && memcmp(unit, zero, UNIT)) return LAUNCHCORE_STORAGE_ERR_WRITE; /* not erased */
         const int c = cut();
         if (c == 1) return LAUNCHCORE_STORAGE_ERR_WRITE;
         for (unsigned i = 0; i < (c == 2 ? UNIT / 2u : UNIT); ++i) dst[o + i] &= unit[i];
@@ -245,11 +251,25 @@ static void start(int used, uint64_t *identity, int *glow)
     if (used) { memcpy(disk, snapshot, STORE); *glow = snap_glow; *identity = snap_identity; }
     else { memset(disk, 0xFF, STORE); *glow = -1; *identity = 0; }
 }
-/* Power cut at each program unit and erase in turn; the next boot must be
- * ready, keep the last committed values and accept a new write. */
+/* The boot after a cut: ready, the last committed values (or the one being
+ * written), a new write works. */
+static int checked_boot(uint64_t identity, int glow)
+{
+    const launchcore_persist_status_t status = boot();
+    if (status != LAUNCHCORE_PERSIST_OK || !persistent_store_controls_ready()) return 0;
+    const uint64_t now = get64(UINT32_C(0x42524745)); const int g = get8(UINT32_C(0x55474C57));
+    assert(now != 0 && now >= identity && now <= identity + 1U);
+    assert(glow < 0 ? g == -1 || g == 0 : g == glow || g == (uint8_t)(glow + 1));
+    const uint8_t on = 1; assert(persistent_store_set(UINT32_C(0x42555A5A), &on, 1) == LAUNCHCORE_PERSIST_OK);
+    return 1;
+}
+/* Power cut at each program unit and erase in turn, then at each one of the
+ * repair at the next start; the boot after must be ready, keep the last
+ * committed values and accept a new write. */
+static uint8_t cut_disk[STORE];
 static unsigned sweep(const char *name, int used, int writes)
 {
-    uint64_t identity; int glow; unsigned failed = 0, repaired = 0;
+    uint64_t identity; int glow; unsigned failed = 0, repaired = 0; long nested = 0;
     start(used, &identity, &glow); events = 0; erases = 0; dead = 0; cut_at = -1;
     life(writes, &identity, &glow); life(writes, &identity, &glow);
     const long total = events;
@@ -258,16 +278,22 @@ static unsigned sweep(const char *name, int used, int writes)
         start(used, &identity, &glow); events = 0; dead = 0; cut_at = p;
         life(writes, &identity, &glow); if (!dead) life(writes, &identity, &glow);
         assert(dead); dead = 0; cut_at = -1;
-        const launchcore_persist_status_t status = boot();
+        memcpy(cut_disk, disk, STORE);
+        events = 0; (void)boot(); /* count the repair's own program units and erases */
+        const long repair_events = events;
+        for (long q = 0; q < repair_events; ++q, ++nested) {
+            memcpy(disk, cut_disk, STORE); events = 0; dead = 0; cut_at = q;
+            (void)boot(); /* power cut again, during the repair */
+            dead = 0; cut_at = -1;
+            if (!checked_boot(identity, glow)) ++failed;
+        }
+        memcpy(disk, cut_disk, STORE); events = 0; dead = 0; cut_at = -1;
+        const int ready = checked_boot(identity, glow);
         if (REPAIRS) ++repaired;
-        if (status != LAUNCHCORE_PERSIST_OK || !persistent_store_controls_ready()) { ++failed; continue; }
-        const uint64_t now = get64(UINT32_C(0x42524745)); const int g = get8(UINT32_C(0x55474C57));
-        assert(now != 0 && now + 1U >= identity && now <= identity + 1U);
-        assert(glow < 0 ? g == -1 || g == 0 : g == glow || g == (uint8_t)(glow + 1));
-        const uint8_t on = 1; assert(persistent_store_set(UINT32_C(0x42555A5A), &on, 1) == LAUNCHCORE_PERSIST_OK);
+        if (!ready) ++failed;
     }
-    printf("%s: power cut at each of %ld program units and erases: %u boots refused, %u repaired\n",
-        name, total, failed, repaired);
+    printf("%s: power cut at each of %ld program units and erases and at each of %ld during the repair after: "
+        "%u boots refused, %u repaired\n", name, total, nested, failed, repaired);
     return failed;
 }
 static int cuts(void)

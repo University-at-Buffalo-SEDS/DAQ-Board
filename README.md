@@ -37,9 +37,24 @@ the factory image. `st-util` and `stlink-gdbserver` cannot erase and refuse
 unless you pass `--keep-persist`. Pass `--keep-persist` to keep the store, or
 `--erase-persist` to erase it with an app-only flash.
 
+On Docker hosts that cannot create bridge interfaces (including the Jupiter
+validation host), prefix the command with
+`SEDS_FIRMWARE_SIM_DOCKER_NETWORK=host`. The linked test requires GroundStation
+to label all seven graph nodes, attribute real payload traffic to each board,
+and correlate a routed valve command with its returned state ACK.
+
+`--ultra-soak` keeps the normal 16-second full-network test first, then adds a
+separate 600,000 ms firmware-time fault/rejoin, command/ACK, and memory-leak
+qualification. Commands must execute and return an ACK throughout the soak,
+including its final interval.
+
+The normal blank-board flash writes the complete factory image at `0x08000000`.
+Use `./build.py flash --help` for alternate programmers.
+
 ### Power loss during a store write
 
-A power loss during a store write does not need that erase. During the boot
+A power loss during a store write does not need the store erase a factory
+flash does. During the boot
 phase (from `persistent_store_boot_begin` until `persistent_store_runtime_start`,
 while MAIN is the only store user) every `persistent_store_init()` first undoes
 a store write that a power loss cut off
@@ -90,20 +105,6 @@ probe, as before; the repair writes only when it finds an interrupted write.
 `tests/test_store_power_loss.py` runs the production store code over the
 LaunchCore journal on a model of this store (16 KiB, two 8 KiB pages, 16-byte quadword programming), cutting power at every
 program unit and erase.
-
-On Docker hosts that cannot create bridge interfaces (including the Jupiter
-validation host), prefix the command with
-`SEDS_FIRMWARE_SIM_DOCKER_NETWORK=host`. The linked test requires GroundStation
-to label all seven graph nodes, attribute real payload traffic to each board,
-and correlate a routed valve command with its returned state ACK.
-
-`--ultra-soak` keeps the normal 16-second full-network test first, then adds a
-separate 600,000 ms firmware-time fault/rejoin, command/ACK, and memory-leak
-qualification. Commands must execute and return an ACK throughout the soak,
-including its final interval.
-
-The normal blank-board flash writes the complete factory image at `0x08000000`.
-Use `./build.py flash --help` for alternate programmers.
 
 ## SD-card data logging
 
