@@ -1,7 +1,7 @@
 # LaunchCore 3.0 security model
 
 DAQ-Board runs the SEDS LaunchCore 3.0 security model (LaunchCore
-4.0.0, `69fe9be`, pinned in `cmake/launchcore_stm32.cmake`): the bootloader checks an Ed25519
+4.1.0, `ae6c7b2`, pinned in `cmake/launchcore_stm32.cmake`): the bootloader checks an Ed25519
 signature on every application image it installs or boots, and trusts only
 the team signing key. LaunchCore's own documents describe the model in full:
 `docs/security_model.md`, `docs/key_management.md`, `docs/provisioning.md`
@@ -146,7 +146,7 @@ the bootloader rejected Slot A. Three changes, on every LaunchCore board:
 - **Size:** the Release flight bootloader (signing, HASH peripheral) is 22,620 B of 32,768 (was 22,056 B); the simulator build (software SHA-256) is 22,136 B (was 21,572 B).
 - **Recovery:** when nothing can boot, it has no recovery link; it stays in the bootloader (it never returns from `main()` into the startup idle loop any more), feeds the watchdog so a running IWDG does not turn the fault into a reset loop that rewrites metadata on every boot, and keeps its pins in their reset state. There is no status LED in the bootloader. Reflash over SWD (or the ROM DFU loader with BOOT0). LaunchCore does not jump into the ROM bootloader itself: that loader drives communication pins (USART, FDCAN, SPI, I2C, USB) that a flight board may also wire to outputs.
 
-## LaunchCore 4: one bootloader, version 2
+## LaunchCore 4: one bootloader
 
 LaunchCore 4.0.0 makes two bootloader copies behind a never-updated first
 stage the default (`docs/two_bootloader_copies.md` in the LaunchCore
@@ -165,11 +165,36 @@ into the bootloader and the application) sets
   so a second copy could not be updated over the air. Two copies only pay off
   together with a receiver that carries bootloaders.
 
-The same file sets `LAUNCHCORE_BOOTLOADER_VERSION 2u` (boards built before
-LaunchCore 4 run the default, 1). Raise it with every bootloader release.
-LaunchCore 3.4/3.5 (G4 thermal driver, LCRP thermal hold) do not apply here.
-Release sizes with 4.0.0: signing bootloader 22,716 B of 32,768 (10,052 B
-spare), no-sign 11,676 B.
+With 4.0.0 the same file set `LAUNCHCORE_BOOTLOADER_VERSION 2u` (boards built
+before LaunchCore 4 run the default, 1; 3 since 4.1.0, below). Raise it with
+every bootloader release. LaunchCore 3.4/3.5 (G4 thermal driver, LCRP thermal
+hold) do not apply here. Release sizes with 4.0.0: signing bootloader 22,716 B
+of 32,768 (10,052 B spare), no-sign 11,676 B.
+
+## LaunchCore 4.1.0: flash ECC in the bootloader, version 3
+
+LaunchCore 4.1.0 (`ae6c7b2`) changes the bootloader only. A power loss while a
+flash word is programmed (a metadata commit, which also holds the trial-boot
+counter, or a staged image) can leave a word whose ECC fails. Reading it
+raised an NMI, and the startup file's handler looped forever, so the board
+hung on every boot (a DAQ, 2026-09-22, torn metadata page). The 4.1.0
+bootloader reads every boot-flow word inside LaunchCore's read guard: a double
+error makes that read damaged content (the other metadata page, the other
+slot, a rejected staged image), and LaunchCore's `NMI_Handler` returns for it;
+any other NMI resets. Metadata that the storage driver cannot read now means
+recovery instead of a boot from an uninitialised record. LaunchCore picks the
+STM32U5 (`FLASH_ECCR`) registers by part; the board sets nothing. The
+bootloader uses the CubeMX startup file, whose `NMI_Handler` is weak, so
+LaunchCore's handler is the one linked; the board defines no bootloader NMI
+handler of its own (`LAUNCHCORE_BOARD_NMI_HANDLER` is not set). The
+application's NMI handling is unchanged. LaunchCore's `docs/flash_ecc.md`
+lists the limits.
+
+`LAUNCHCORE_BOOTLOADER_VERSION` is 3 (4.0.0 builds report 2). The new
+bootloader reaches a board through a wired factory flash only; the delta OTA
+carries application images. Release sizes with 4.1.0: signing bootloader
+23,076 B of 32,768 (9,692 B spare; 4.0.0: 22,716 B), application 962,384 B of
+1,899,520.
 
 ## Hardware checks before flight (HITL)
 
@@ -184,3 +209,4 @@ spare), no-sign 11,676 B.
 - [ ] Factory flash over stale metadata: on a board that has run an older image (both metadata pages valid), `./build.py flash --release --method stm32prog-cli` erases 0x081F8000-0x081FFFFF (both metadata pages and the store) as printed, and the new image boots and confirms. Read back: metadata0 holds a sequence-1 record with the new image's hash and Slot A CONFIRMED; metadata1 is blank (`tools/metadata_decode.py` in the LaunchCore checkout, or `STM32_Programmer_CLI -r32 0x081F8000 0x40`). The same with `--keep-persist` (metadata still erased, store kept).
 - [ ] Adoption: with the board running a confirmed signed image, write a *different* team-signed packaged image to Slot A only (`STM32_Programmer_CLI -c port=SWD -w <Board>.launchcore.img 0x08008000 -v -rst`, no erase of the metadata). It boots; metadata shows Slot A PENDING with the new hash and boot_attempts 1, then CONFIRMED once the application confirms. Repeat with an unsigned (`--no-sign`) image: it does not run, Slot A is marked BAD, the board stays in the bootloader; re-flash the signed image and it is adopted again (PENDING, then CONFIRMED).
 - [ ] Recovery hold: with no valid image (e.g. the unsigned image above), the board stays in the bootloader for minutes without resetting; the metadata sequence does not climb across power cycles.
+- [ ] LaunchCore 4.1.0 bootloader (version 3): after the wired factory flash the board boots and confirms the signed image. On a spare board only (never a flight board), a torn metadata word (power cut during a metadata commit, or a word program stopped halfway over SWD) does not hang the bootloader: it boots the image the other metadata page names (LaunchCore `docs/flash_ecc.md`, bench check).

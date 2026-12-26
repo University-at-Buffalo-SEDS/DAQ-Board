@@ -9,7 +9,8 @@
 /* Bootloader version. Raise it with every bootloader release so a bundle
  * carrying the new bootloader is installed (LaunchCore compares it with the
  * running one). Boards built before LaunchCore 4 ran the default, 1. */
-#define LAUNCHCORE_BOOTLOADER_VERSION 2u
+/* 2 was LaunchCore 4.0.0; 3 is 4.1.0 (flash ECC handling in the bootloader). */
+#define LAUNCHCORE_BOOTLOADER_VERSION 3u
 
 /* One bootloader, no first stage (LaunchCore 4 makes two copies the default,
  * docs/two_bootloader_copies.md there). The STM32U585 would have the flash
