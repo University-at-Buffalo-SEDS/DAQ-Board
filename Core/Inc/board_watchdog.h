@@ -11,6 +11,7 @@
 
 extern volatile uint32_t g_watchdog_reset_flags;
 extern volatile uint32_t g_watchdog_started;
+extern volatile uint32_t g_watchdog_running; /* the IWDG start command was given */
 extern volatile uint32_t g_watchdog_feed_count;
 extern volatile uint32_t g_watchdog_seen_mask;
 extern volatile uint32_t g_watchdog_missing_mask;

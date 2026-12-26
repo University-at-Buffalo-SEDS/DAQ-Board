@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class FlashCacheTests(unittest.TestCase):
     def test_mutations_refresh_reads_before_verification(self):
         source = (ROOT / 'Bootloader/storage_internal_flash.c').read_text()
-        functions = source[source.index('static bool flash_sync_reads('):
+        functions = source[source.index('static bool written('):
                            source.index('static launchcore_storage_status_t read_data(')]
         code = r'''
 #include <assert.h>

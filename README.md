@@ -93,18 +93,106 @@ the key reads its previous value. On the STM32U5 a changed flash quadword
 fails the ECC check instead of reading back as a valid but wrong value, so
 this is practically unreachable.
 
-Not handled yet: a power loss while a flash quadword is programmed can leave
-one that fails the ECC check. Reading it raises an NMI, and `NMI_Handler` here
-loops forever (the board is dead until the watchdog, if it already runs,
-resets it, and the next boot reads the same word). The Flight Computer and the
-Valve and Actuator boards treat such a word in a store read as damage, which
-the repair above then removes.
-
 Each boot-phase `persistent_store_init()` on a healthy store costs one strict
 probe, as before; the repair writes only when it finds an interrupted write.
 `tests/test_store_power_loss.py` runs the production store code over the
 LaunchCore journal on a model of this store (16 KiB, two 8 KiB pages, 16-byte quadword programming), cutting power at every
 program unit and erase.
+
+#### A half-programmed flash quadword (ECC)
+
+A power loss while a 16-byte flash quadword is programmed can leave one whose
+ECC no longer matches. Reading it sets `FLASH_ECCR.ECCD` and raises NMI;
+before, `NMI_Handler` looped forever and the board was dead (the store is read
+before the watchdog starts, so nothing ended that, and every boot read the
+same quadword). This board now handles it as the Flight Computer does.
+
+- The store is non-cacheable: `store_mpu_config()` in `Core/Src/main.c` maps
+  it with an MPU region (normal memory, not cacheable, never executed) before
+  the ICACHE is turned on, so no store read is served from the ICACHE and
+  every one reaches the flash and its ECC check. The rest of the memory map is
+  the default one (privileged code only, as all code here runs).
+- Every store read goes through `Bootloader/storage_internal_flash.c` one
+  quadword at a time, with interrupts off for that quadword. It first reads
+  another store quadword (so the quadword is not served from the flash read
+  buffer), clears `ECCD` and `ECCC` (a new error is recorded only while both
+  flags are clear), then reads the quadword. `NMI_Handler` first asks
+  `storage_ecc_fault()`: a double error in user flash while a store quadword
+  is read is cleared and the handler returns, whatever address `FLASH_ECCR`
+  reports (a wrong address must not turn a store fault into a reset loop; a
+  lasting double error in code flash loops whatever the handler does). A
+  system-flash one (`SYSF_ECC`) is not a store fault. The quadword then reads
+  as zero, so LaunchCore sees damage: a torn record or an uncommitted bank is
+  repaired as above, other damage is refused.
+- If the NMI has not been taken after the read's barriers and a bounded wait,
+  the reader counts the double error itself; an NMI of it that still comes
+  before the read ends is recognised once (`store_late`). The flag is cleared
+  at the start and at the end of every store quadword read, so it never
+  swallows a later NMI.
+- An erased-looking quadword that the ECC corrected (one programmed bit,
+  `FLASH_ECCR.ECCC` at that quadword's address) cannot be programmed either; it
+  also reads as zero, so the repair removes it instead of the next write
+  failing. A correction elsewhere (a code fetch) does not count.
+- `FLASH_ECCR` names the quadword as `BK_ECC` (bank 2) plus `ADDR_ECC`, its
+  byte offset in the bank. The board recorded `FLASH_ECCR=0x802fa000` for the
+  damaged metadata page at `0x081fa000` on 2026-09-22
+  ([boot recovery](docs/boot-recovery-20260922.md)), which matches.
+- The write readback uses the same read, so a quadword that fails the ECC
+  check after programming is a verify error, not an NMI.
+- Any other NMI resets the board at once (`NVIC_SystemReset`) unless the IWDG
+  runs and the HAL tick is below 30,000 ms; then the IWDG resets it, so a
+  lasting fault cannot reset the board in a fast loop. The U5 IWDG has no
+  running flag, and `RCC_BDCR.LSIRDY` says nothing here because
+  `SystemClock_Config` turns the LSI on for DAC1. So `board_watchdog_start()`
+  sets `g_watchdog_running` just before its start command (also when the setup
+  then times out and `g_watchdog_started` stays 0), and `IWDG_SW` clear in the
+  option bytes counts as running (the hardware starts the IWDG at reset). An
+  IWDG kept running across a warm reset is not seen before
+  `board_watchdog_start()` of the next boot; an NMI then resets at once. The
+  32-bit tick also passes through the 30 s window on rollover.
+- The bootloader never reads the store and is built without this code
+  (`BOARD_STORE_ECC_READS` is set for the application only).
+- Diagnostics (RAM only): `g_store_ecc_faults` counts store quadwords read as
+  damaged (every read of one counts), `g_store_ecc_detection` holds
+  `FLASH_ECCR` of the last store double error, `g_store_ecc_addr_mismatch`
+  counts store double errors reported at another address, and
+  `g_store_ecc_foreign` system-flash double errors during a store read.
+
+Not covered: an ECC fault in the LaunchCore metadata pages (as on 2026-09-22)
+or in code flash is still a foreign NMI.
+
+A store read costs a second flash read, the uncached reads and a few register
+accesses per quadword, with interrupts off for well under a microsecond each;
+the store is read at boot and when a store value is written. Code and other
+flash reads keep the ICACHE. `tests/test_store_flash_ecc.py` compiles the
+production driver, `NMI_Handler` and the store boot over a model of the U5
+flash ECC (flags that record only while clear, a one-quadword read buffer, an
+NMI taken at once, later, after the read or never). It does not prove the real
+timing or that the ICACHE skips the non-cacheable store; the bench checks
+below do.
+
+- [ ] MUST PASS BEFORE THE NEXT FIRE. Bench, debugger, no gas: halt at the
+  start of `main` after a cold power-up (all power off 10 s): `g_watchdog_running`
+  is 0 and `FLASH->OPTR` has `IWDG_SW` (bit 16) set. After
+  `board_watchdog_start()` `g_watchdog_running` is 1, also with the IWDG setup
+  timeout forced (hold the config wait past 100 ms so `g_watchdog_config_error`
+  is 1). If `IWDG_SW` reads 0, the option bytes select the hardware watchdog: a
+  configuration finding.
+- [ ] MUST PASS BEFORE THE NEXT FIRE. Bench, debugger: after `store_mpu_config()`
+  `MPU->CTRL` is 5 and region 0 covers `0x081FC000`-`0x081FFFFF`
+  (`MPU->RBAR`/`MPU->RLAR` with `MPU->RNR` = 0, attribute index 0, `MPU->MAIR0`
+  low byte `0x44`). With the ICACHE monitors on (`ICACHE_CR.HITMEN`/`MISSMEN`),
+  reading one store quadword twice adds no hit (`ICACHE_HMONR` unchanged).
+- [ ] MUST PASS BEFORE THE NEXT FIRE. Bench, debugger, no gas: start a store
+  write and cut power during it (or interrupt a quadword program with a reset
+  from the debugger) until a boot shows `g_store_ecc_faults` above 0. The board
+  must finish booting, the store controls must be ready after the repair,
+  `g_store_ecc_detection` must show `ECCD` with `BK_ECC` and the quadword's
+  offset, and `g_store_ecc_addr_mismatch` must be 0.
+- [ ] Bench: an NMI forced before the watchdog starts (`SCB->ICSR.NMIPENDSET`)
+  resets the board at once; one forced within 30 s of the start with the IWDG
+  running ends in an IWDG reset (`IWDGRSTF`); one forced after 30 s resets at
+  once (`SFTRSTF`).
 
 ## SD-card data logging
 

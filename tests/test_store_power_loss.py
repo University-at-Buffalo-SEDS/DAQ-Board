@@ -18,8 +18,8 @@ clear bits, as Bootloader/storage_internal_flash.c programs them).
 - A store damaged in a way no interrupted write leaves is still refused at boot,
   left unchanged, and the reason (LaunchCore health) is kept for diagnostics.
 
-The real flash ECC behaviour of a half-programmed word is not modelled: on
-this MCU such a word raises an NMI, which this board does not handle yet.
+The flash ECC behaviour of a half-programmed quadword (an NMI on this MCU) is
+modelled in tests/test_store_flash_ecc.py.
 """
 import os
 import struct

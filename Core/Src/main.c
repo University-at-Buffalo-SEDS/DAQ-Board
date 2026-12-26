@@ -33,6 +33,7 @@
 #include "flight_state_cache.h"
 #include "board_recovery_boot.h"
 #include "board_boot_entropy.h"
+#include "board_config.h" /* BOARD_PERSIST_BASE/SIZE for store_mpu_config */
 #ifdef TELEMETRY_ENABLED
 #include "sedsnet.h"
 #endif
@@ -98,6 +99,7 @@ static void MX_TIM2_Init(void);
 static void MX_USART1_UART_Init(void);
 static void MX_USB_OTG_FS_PCD_Init(void);
 /* USER CODE BEGIN PFP */
+static void store_mpu_config(void);
 #define michael (;;)
 static void busy_delay(volatile uint32_t n)
 {
@@ -134,6 +136,7 @@ int main(void)
   SystemClock_Config();
 
   /* USER CODE BEGIN SysInit */
+  store_mpu_config(); /* before the ICACHE is on and the store is read */
 #ifdef TELEMETRY_ENABLED
   /* Before any SEDSnet router exists: frame CRCs on the CRC unit once it
    * passes its self-test, otherwise SEDSnet keeps its software CRC. */
@@ -865,6 +868,31 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
+/* The LaunchCore persistent store, non-cacheable: the ICACHE then never holds
+ * a store quadword, so every store read reaches the flash and its ECC check
+ * (Bootloader/storage_internal_flash.c). Read/write (programming writes the
+ * flash address), never executed. Everything else keeps the default memory
+ * map (privileged code only; ThreadX threads run privileged). */
+static void store_mpu_config(void)
+{
+  MPU_Attributes_InitTypeDef attributes = {0};
+  MPU_Region_InitTypeDef region = {0};
+  HAL_MPU_Disable();
+  attributes.Number = MPU_ATTRIBUTES_NUMBER0;
+  attributes.Attributes = INNER_OUTER(MPU_NOT_CACHEABLE);
+  HAL_MPU_ConfigMemoryAttributes(&attributes);
+  region.Enable = MPU_REGION_ENABLE;
+  region.Number = MPU_REGION_NUMBER0;
+  region.BaseAddress = BOARD_PERSIST_BASE;
+  region.LimitAddress = BOARD_PERSIST_BASE + BOARD_PERSIST_SIZE - 1U;
+  region.AttributesIndex = MPU_ATTRIBUTES_NUMBER0;
+  region.AccessPermission = MPU_REGION_ALL_RW;
+  region.DisableExec = MPU_INSTRUCTION_ACCESS_DISABLE;
+  region.IsShareable = MPU_ACCESS_NOT_SHAREABLE;
+  HAL_MPU_ConfigRegion(&region);
+  HAL_MPU_Enable(MPU_PRIVILEGED_DEFAULT);
+}
+
 extern void mcp3564r_data_ready_callback(uint16_t pin);
 
 void HAL_GPIO_EXTI_Falling_Callback(uint16_t pin)

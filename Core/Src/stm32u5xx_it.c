@@ -22,6 +22,8 @@
 #include "stm32u5xx_it.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "board_watchdog.h"
+#include <stdbool.h>
 #include "sd_storage_io.h"
 #include "mcp3564r.h"
 /* USER CODE END Includes */
@@ -51,6 +53,7 @@ static void busy_delay(volatile uint32_t n)
 
 /* Private function prototypes -----------------------------------------------*/
 /* USER CODE BEGIN PFP */
+bool storage_ecc_fault(void); /* Bootloader/storage_internal_flash.c */
 
 /* USER CODE END PFP */
 
@@ -84,7 +87,18 @@ extern TIM_HandleTypeDef htim6;
 void NMI_Handler(void)
 {
   /* USER CODE BEGIN NonMaskableInt_IRQn 0 */
-
+  /* A flash ECC double error in a persistent store read: the read counts the
+   * quadword as damaged and the board goes on (the store repair drops it). */
+  if (storage_ecc_fault()) return;
+  /* Anything else: reset now, unless the IWDG runs and the board started less
+   * than 30 s ago; then wait until the IWDG resets it, so that a lasting fault
+   * cannot reset the board in a fast loop. The U5 IWDG has no running flag and
+   * SystemClock_Config turns the LSI on for DAC1, so LSIRDY says nothing:
+   * board_watchdog_start sets g_watchdog_running before its start command
+   * (also when its setup then times out), and IWDG_SW clear in the option bytes
+   * means the hardware started it at reset. */
+  const bool watchdog = g_watchdog_running != 0U || (FLASH->OPTR & FLASH_OPTR_IWDG_SW) == 0U;
+  if (!watchdog || HAL_GetTick() >= 30000U) NVIC_SystemReset();
   /* USER CODE END NonMaskableInt_IRQn 0 */
   /* USER CODE BEGIN NonMaskableInt_IRQn 1 */
    while (1)

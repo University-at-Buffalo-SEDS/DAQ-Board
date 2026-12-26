@@ -17,6 +17,7 @@
 
 volatile uint32_t g_watchdog_reset_flags;
 volatile uint32_t g_watchdog_started;
+volatile uint32_t g_watchdog_running;
 volatile uint32_t g_watchdog_feed_count;
 volatile uint32_t g_watchdog_seen_mask;
 volatile uint32_t g_watchdog_missing_mask = WATCHDOG_REQUIRED;
@@ -36,6 +37,9 @@ void board_watchdog_start(void)
 #if BOARD_WATCHDOG_ENABLE
     /* Independent LSI oscillator: nominal 16.384 s at 32 kHz. This is a
      * last-resort reset deadline, not an actuator pulse timeout. */
+    /* Set before the start command: from here the IWDG runs, also if the
+     * setup below times out (NMI_Handler then waits for it). */
+    g_watchdog_running = 1U;
     IWDG->KR = 0xCCCCU;
     IWDG->KR = 0x5555U;
     IWDG->PR = 6U; /* /256 */

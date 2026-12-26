@@ -159,7 +159,10 @@ if(DEFINED LAUNCHCORE_DELTA_SIZE)
         "${sedslaunchcore_SOURCE_DIR}/update_lib/include")
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
         LAUNCHCORE_SIGNING=${_launchcore_signing_value}
-        "LAUNCHCORE_CONFIG_FILE=\"board_launchcore_config.h\"")
+        "LAUNCHCORE_CONFIG_FILE=\"board_launchcore_config.h\""
+        # Store reads with the flash ECC check (Bootloader/storage_internal_flash.c):
+        # the application only; the bootloader never reads the store.
+        BOARD_STORE_ECC_READS=1)
 endif()
 
 set(_launchcore_core_sources

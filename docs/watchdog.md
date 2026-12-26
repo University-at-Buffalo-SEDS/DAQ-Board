@@ -12,6 +12,10 @@ fresh check-in from every monitored worker and at least 250 ms of scheduler
 progress. IRQ activity alone cannot feed it. Debug globals expose the reset
 cause, missing task mask, feed count, and configuration failure. Reset flags
 are captured then cleared so future resets are classified independently.
+`g_watchdog_running` is set just before the start command, so it is 1 also
+when the configuration wait times out (`g_watchdog_config_error` 1,
+`g_watchdog_started` 0). `NMI_Handler` reads it to decide whether to wait for
+the IWDG (README.md, "A half-programmed flash quadword (ECC)").
 
 Monitored workers: network and loadcell acquisition. With telemetry disabled, the network bit is excluded; a gateway without
 telemetry does not start the watchdog because it has no monitored worker.
