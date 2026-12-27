@@ -1,7 +1,7 @@
 # LaunchCore 3.0 security model
 
 DAQ-Board runs the SEDS LaunchCore 3.0 security model (LaunchCore
-4.1.0, `ae6c7b2`, pinned in `cmake/launchcore_stm32.cmake`): the bootloader checks an Ed25519
+4.2.0, `543945e`, pinned in `cmake/launchcore_stm32.cmake`): the bootloader checks an Ed25519
 signature on every application image it installs or boots, and trusts only
 the team signing key. LaunchCore's own documents describe the model in full:
 `docs/security_model.md`, `docs/key_management.md`, `docs/provisioning.md`
@@ -195,6 +195,20 @@ bootloader reaches a board through a wired factory flash only; the delta OTA
 carries application images. Release sizes with 4.1.0: signing bootloader
 23,076 B of 32,768 (9,692 B spare; 4.0.0: 22,716 B), application 962,384 B of
 1,899,520.
+
+## LaunchCore 4.2.0: persistent store only, bootloader unchanged
+
+LaunchCore 4.2.0 (`543945e`) changes the application's persistent store. A
+strict write (set, delete) checked the older bank's history with one
+whole-store read per older record; it now scans each bank once (one write on
+a nearly full bank, LaunchCore's figures: 0.86 MB -> 29 KB read with 2 KiB
+banks, 13.7 MB -> 116 KB with 8 KiB banks). No RAM is added and the deepest stack of a write is unchanged. 4.2.0 also adds a
+free-space query and compaction on demand (`launchcore_persist_space_strict`,
+`launchcore_persist_reserve_strict`), which this board does not call. The
+bootloader does not link the strict writers: the Release bootloader is
+byte-identical to the 4.1.0 one and `LAUNCHCORE_BOOTLOADER_VERSION` stays 3,
+so no factory flash is needed for it. Release application with 4.2.0:
+962,824 B of 1,899,520 (+432 B), application RAM unchanged.
 
 ## Hardware checks before flight (HITL)
 
