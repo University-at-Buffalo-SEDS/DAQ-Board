@@ -43,6 +43,12 @@ validation host), prefix the command with
 to label all seven graph nodes, attribute real payload traffic to each board,
 and correlate a routed valve command with its returned state ACK.
 
+The linked test builds every peer with `SEDS_FIRMWARE_SIM_TEST=1`. The
+FlightComputer26 peer builds into and boots from its `build/Release-SimTest`
+(`FC_NETWORK_SIM_BUILD_SUBDIR` in `sim/run_full.py`): FC's `build.py` builds
+simulator (throwaway-key) images only into `build/*-SimTest` folders and
+refuses to flash or package one, so its `build/Release` never holds one.
+
 `--ultra-soak` keeps the normal 16-second full-network test first, then adds a
 separate 600,000 ms firmware-time fault/rejoin, command/ACK, and memory-leak
 qualification. Commands must execute and return an ACK throughout the soak,

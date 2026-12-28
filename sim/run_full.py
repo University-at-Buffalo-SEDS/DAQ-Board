@@ -699,10 +699,17 @@ def simulated_pico_uart_baud() -> int:
     return baud
 
 
+# FlightComputer26 builds simulator (SEDS_FIRMWARE_SIM_TEST=1) images only
+# into build/*-SimTest folders and refuses them anywhere else, so its network
+# peer builds and boots from this folder; its build/Release never holds a
+# simulator (throwaway-key) image.
+FC_NETWORK_SIM_BUILD_SUBDIR = "Release-SimTest"
+
+
 def network_firmware_build_command(root: Path, repository: str, release: bool) -> list[str]:
-    if repository == "FlightComputer26":
-        return [sys.executable, str(root / "build.py"), "release" if release else "debug", "factory"]
     command = [sys.executable, str(root / "build.py"), "build", "--release" if release else "--debug", "--image", "factory"]
+    if repository == "FlightComputer26":
+        command += ["--build-subdir", FC_NETWORK_SIM_BUILD_SUBDIR]
     if repository in {"gateway-board", "gateway-board26"}:
         # Qualification uses the deployed Pico1M pair, not the RFD radio baud.
         command += ["--pico-baud", str(simulated_pico_uart_baud())]
@@ -818,7 +825,8 @@ def run_network_simulation(
                 subprocess.run([git, "clone", "--depth", "1", "--branch", FIRMWARE_BRANCH, remote, str(root)], check=True)
         roots[node] = root
         # Every node, this board included, boots from its default Release_Script
-        # artifacts (load_layout_for_build(root, None) below), so build Release
+        # artifacts (load_layout_for_build(root, None) below; the FC from
+        # FC_NETWORK_SIM_BUILD_SUBDIR), so build Release
         # whatever the caller's build subdirectory is called. Debug G4 images add
         # the USB debug transport and are not what the network qualifies.
         command = network_firmware_build_command(root, repository, True)
@@ -827,8 +835,10 @@ def run_network_simulation(
             subprocess.run(command, cwd=root, env=simulation_env, check=True)
 
     layouts: dict[str, dict] = {}
-    for node, _repository, _layout_name, _bit, _can in boards:
-        layout = load_layout_for_build(roots[node], None)
+    for node, repository, _layout_name, _bit, _can in boards:
+        layout = load_layout_for_build(
+            roots[node], FC_NETWORK_SIM_BUILD_SUBDIR if repository == "FlightComputer26" else None
+        )
         # The first observations cover reset and ThreadX startup. Network
         # assertions below still require the post-warmup values and traffic.
         layout["execution"]["memory_probe_warmup_samples"] = max(

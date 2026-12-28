@@ -128,5 +128,54 @@ class NetworkSimulationBuildTypeTests(unittest.TestCase):
                 self.assertFalse({"--debug", "debug"} & set(command))
 
 
+class FlightComputerSimPeerTests(unittest.TestCase):
+    """FlightComputer26 builds simulator (SEDS_FIRMWARE_SIM_TEST=1) images only
+    into build/*-SimTest and refuses them anywhere else, so its network peer
+    builds and boots from that folder, never build/Release."""
+
+    def test_fc_peer_builds_into_its_sim_test_folder(self):
+        from sim import run_full
+
+        self.assertEqual(run_full.FC_NETWORK_SIM_BUILD_SUBDIR, "Release-SimTest")
+        command = run_full.network_firmware_build_command(Path("/peer"), "FlightComputer26", True)
+        self.assertEqual(command[command.index("--build-subdir") + 1], "Release-SimTest")
+        self.assertEqual(command[command.index("--image") + 1], "factory")
+        self.assertIn("--release", command)
+        other = run_full.network_firmware_build_command(Path("/peer"), "ValveBoard26", True)
+        self.assertNotIn("--build-subdir", other)
+
+    def test_fc_peer_layout_comes_from_its_sim_test_folder(self):
+        from sim import run_full
+
+        class Stop(Exception):
+            pass
+
+        loaded = []
+
+        def layout(root, build_subdir):
+            loaded.append((Path(root).name, build_subdir))
+            if Path(root).name == "FlightComputer26":
+                raise Stop
+            return {"execution": {"memory_probe_warmup_samples": 0, "memory_probes": []}}
+
+        repositories = ["RFBoard26", "PowerBoard26", "FlightComputer26",
+                        "gateway-board26", "ActuatorBoard26", "ValveBoard26",
+                        "DAQ-Board"]
+        repo_root = Path(run_full.__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as suite:
+            for repository in repositories:
+                (Path(suite) / repository / ".git").mkdir(parents=True)
+            with mock.patch.dict(os.environ, {"SEDS_FIRMWARE_SIM_SUITE_ROOT": suite,
+                                              "SEDS_FIRMWARE_SIM_SKIP_BUILD": "1"}), \
+                    mock.patch.object(run_full, "require_docker", return_value="docker"), \
+                    mock.patch.object(run_full, "resolve_simulator_image", return_value="image"), \
+                    mock.patch.object(run_full.subprocess, "run", return_value=mock.Mock(returncode=0)), \
+                    mock.patch.object(run_full, "load_layout_for_build", side_effect=layout):
+                with self.assertRaises(Stop):
+                    run_full.run_network_simulation(mock.Mock(), repo_root, "stm32g4", "t_main")
+        self.assertEqual(loaded[-1], ("FlightComputer26", "Release-SimTest"))
+        self.assertTrue(all(subdir is None for name, subdir in loaded[:-1]))
+
+
 if __name__ == "__main__":
     unittest.main()
