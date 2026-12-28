@@ -41,10 +41,21 @@ class IdentitySourceTests(unittest.TestCase):
         result, copied = self.prepare(
             "int seds_endpoint_identity(const char *, unsigned, unsigned *);\n"
             "int seds_dtype_identity(const char *, unsigned, unsigned *);\n"
-            "int seds_router_sender_matches_hostname();\n")
+            "int seds_router_sender_matches_hostname();\n"
+            "typedef struct SedsRuntimeTuningConfig { unsigned batch_max_delay_ms; } SedsRuntimeTuningConfig;\n")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(copied)
 
+
+    def test_sedsnet_10_source_without_batch_tuning_is_rejected_before_schema_mutation(self):
+        # telemetry.c sets batch_max_delay_ms, which SEDSnet 11.0.0 added.
+        result, copied = self.prepare(
+            "int seds_endpoint_identity(const char *, unsigned, unsigned *);\n"
+            "int seds_dtype_identity(const char *, unsigned, unsigned *);\n"
+            "int seds_router_sender_matches_hostname();\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("predates 11.0.0", result.stderr)
+        self.assertFalse(copied)
 
 if __name__ == "__main__":
     unittest.main()

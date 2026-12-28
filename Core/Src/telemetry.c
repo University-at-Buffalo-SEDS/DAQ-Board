@@ -829,6 +829,10 @@ static SedsResult init_telemetry_router_locked(void) {
   result = seds_get_runtime_tuning_config(&tuning);
   if (result != SEDS_OK) return result;
   tuning.payload_compress_threshold = SIZE_MAX;
+  /* SEDSnet 11 delta batching stays off on this board: data frames leave
+   * at once, as with 10.0.x. The firmware is also built without
+   * SEDSNET_BATCH_DELTA (cmake/sedsnet_fetch.cmake); 0 is the off value. */
+  tuning.batch_max_delay_ms = 0U;
   result = seds_set_runtime_tuning_config(&tuning);
   if (result != SEDS_OK) return result;
 

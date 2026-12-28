@@ -627,6 +627,15 @@ when the network is unavailable the last usable on-disk source is retained.
 The selected revision is printed during configure. An explicit CMake source
 override remains local and is never fetched or reset.
 
+The firmware needs SEDSnet 11.0.0 or later: configure stops with a message
+when the selected source predates it (`cmake/prepare_sedsnet.cmake`), as a
+stale 10.x offline cache would. SEDSnet 11's delta batching is off on this
+board: the build sets `SEDSNET_BATCH_DELTA`, `SEDSNET_BATCH_ZSTD` and
+`SEDSNET_ZSTD_WORKSPACE` off (`cmake/sedsnet_fetch.cmake`) and
+`Core/Src/telemetry.c` sets `batch_max_delay_ms = 0` in the runtime tuning,
+which it reads from the SDK first so the fields 11.0.0 added keep their
+defaults. Frames and link capability bits are those of SEDSnet 10.0.x.
+
 ### Default TLSF and compact storage
 
 ```sh
