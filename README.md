@@ -37,9 +37,10 @@ the factory image. `st-util` and `stlink-gdbserver` cannot erase and refuse
 unless you pass `--keep-persist`. Pass `--keep-persist` to keep the store, or
 `--erase-persist` to erase it with an app-only flash.
 
-On Docker hosts that cannot create bridge interfaces (including the Jupiter
-validation host), prefix the command with
-`SEDS_FIRMWARE_SIM_DOCKER_NETWORK=host`. The linked test requires GroundStation
+Bridge networking is the default and is what qualification uses. Only on Docker
+hosts that cannot create bridge interfaces, prefix the command with
+`SEDS_FIRMWARE_SIM_DOCKER_NETWORK=host`; the linked GroundStation then needs
+permission to bind port 443, or the network stage fails. The linked test requires GroundStation
 to label all seven graph nodes, attribute real payload traffic to each board,
 and correlate a routed valve command with its returned state ACK.
 
