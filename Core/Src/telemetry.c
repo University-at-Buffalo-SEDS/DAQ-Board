@@ -1361,9 +1361,7 @@ SedsResult process_all_queues_timeout(uint32_t timeout_ms) {
 
 
 static SedsResult log_error_impl_locked(uint8_t queue, const char *fmt, va_list args) {
-  va_list args_copy;
-  int len = 0;
-  int written = 0;
+  char buf[513];
 
   if (!fmt) {
     return SEDS_BAD_ARG;
@@ -1373,28 +1371,12 @@ static SedsResult log_error_impl_locked(uint8_t queue, const char *fmt, va_list 
     return SEDS_ERR;
   }
 
-  va_copy(args_copy, args);
-  len = vsnprintf(NULL, 0U, fmt, args_copy);
-  va_end(args_copy);
+  const int written = vsnprintf(buf, sizeof(buf), fmt, args);
+  /* vsnprintf reports the untruncated length. Never publish bytes beyond buf. */
+  const size_t len = written < 0 ? 0U :
+      ((size_t)written < sizeof(buf) ? (size_t)written : sizeof(buf) - 1U);
 
-  if (len < 0) {
-    const char *empty = "";
-    return seds_router_log_string_ex(g_router.r, SEDS_DT_TELEMETRY_ERROR, empty, 0U, NULL, queue);
-  }
-
-  if (len > 512) {
-    len = 512;
-  }
-
-  char buf[(size_t)len + 1U];
-  written = vsnprintf(buf, (size_t)len + 1U, fmt, args);
-  if (written < 0) {
-    const char *empty = "";
-    return seds_router_log_string_ex(g_router.r, SEDS_DT_TELEMETRY_ERROR, empty, 0U, NULL, queue);
-  }
-
-  return seds_router_log_string_ex(g_router.r, SEDS_DT_TELEMETRY_ERROR, buf, (size_t)written,
-                                   NULL, queue);
+  return seds_router_log_string_ex(g_router.r, SEDS_DT_TELEMETRY_ERROR, buf, len, NULL, queue);
 }
 
 static SedsResult log_error_impl(uint8_t queue, const char *fmt, va_list args) {
