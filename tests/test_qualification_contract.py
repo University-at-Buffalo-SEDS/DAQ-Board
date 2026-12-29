@@ -162,7 +162,8 @@ class QualificationContractTests(unittest.TestCase):
         telemetry = (root / "Core" / "Src" / "telemetry.c").read_text(encoding="utf-8")
         daq_thread = (root / "Core" / "Src" / "daq_thread.c").read_text(encoding="utf-8")
 
-        send_success = telemetry.index("if (can_bus_send_large(bytes, len, can_id) == HAL_OK)")
+        send_call = telemetry.index("= can_bus_send_large(bytes, len, can_id);")
+        send_success = telemetry.index("if (status == HAL_OK)", send_call)
         tx_indicator = telemetry.index("HAL_GPIO_TogglePin(LED1_GPIO_Port, LED1_Pin)", send_success)
         self.assertGreater(tx_indicator, send_success)
 

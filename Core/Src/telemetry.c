@@ -365,7 +365,11 @@ static SedsResult tx_send_with_priority(const uint8_t *bytes, size_t len,
       board_can_arbitration_id(bytes, len, priority,
           sim_probe_packed_data_type(bytes, len), (uint32_t)SEDS_DT_HEARTBEAT, 0x007U);
   if (priority == 254U) can_tx_queue_watch_next();
-  if (can_bus_send_large(bytes, len, can_id) == HAL_OK) {
+  const HAL_StatusTypeDef status = can_bus_send_large(bytes, len, can_id);
+  /* A send refused before the queue (recovery) must not leave the watch
+   * armed for the next unrelated packet. */
+  if (priority == 254U) can_tx_queue_watch_disarm();
+  if (status == HAL_OK) {
     if (sim_probe_packed_data_type(bytes, len) == (uint32_t)SEDS_DT_KG1000 ||
         sim_probe_packed_data_type(bytes, len) == (uint32_t)SEDS_DT_DAQ_LOADCELL_CHAMBER ||
         sim_probe_packed_data_type(bytes, len) == (uint32_t)SEDS_DT_DAQ_KG1000_SELECTED)

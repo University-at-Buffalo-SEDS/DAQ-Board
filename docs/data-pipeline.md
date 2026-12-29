@@ -640,6 +640,20 @@ The packet time is the capture time: the bin centre for load cells. A KG1000
 bin waits at most one 2 ms cycle for the chamber bin with the same centre;
 without one, the scalar `KG1000` is sent and absence is never a zero.
 
+**CAN time-sync transmit stamps.** A time sync send (priority 254) asks
+`can_tx_queue_watch_next()` to watch the next submit; the FDCAN TX-complete
+interrupt stamps its last fragment and `telemetry_poll_timesync()` passes the
+stamp to `seds_router_note_frame_sent()`. Every path that loses the watched
+packet returns the watch to idle so the next exchange arms again: expiry
+(`CAN_TX_MAX_AGE_MS`) or reset while queued, the bus-off reset of a hardware
+buffer, a refused or oversize submit, a send refused before the queue
+(`can_tx_queue_watch_disarm()` after `can_bus_send_large`), and a completion
+that never arrives (abandoned after `CAN_TX_MAX_AGE_MS`).
+`g_can_tx_watch_abandoned` counts them; `tests/test_can_tx_queue.py` covers
+each path. Before this, an expiry or a bus-off left the watch stuck and CAN
+time sync used handoff stamps until reboot. The code is the same as on GW, PB
+and RF.
+
 **Full-rate data comes from SD.** The network carries 20/50 ms bins. The
 1 kHz thrust and chamber traces for the burn impulse are the DAQ SD launch
 file:
