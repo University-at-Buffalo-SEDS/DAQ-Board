@@ -34,7 +34,7 @@ int daq_input_health_take(uint32_t now_ms,uint32_t words[10]){(void)now_ms;if(!i
 uint64_t uptime;
 unsigned calls,lock_depth,mask,refuse;
 uint32_t captured[24];
-volatile uint32_t g_watchdog_reset_flags=123,g_watchdog_missing_mask=5;
+volatile uint32_t g_watchdog_reset_flags=123,g_watchdog_missing_mask=5,g_telemetry_service_faults=0x10;
 volatile uint32_t g_telemetry_tlsf_live_bytes=100,g_telemetry_tlsf_peak_bytes=200,g_telemetry_tlsf_region_bytes=4096,g_telemetry_tlsf_failures=7;
 volatile uint32_t g_can_tx_rejected=11,g_can_tx_high_water=12,g_gateway_uart_rx_ring_drops=13;
 volatile uint32_t g_sd_raw_records_enqueued_count=0xf00d1234U,g_sd_raw_records_written_count=15,g_sd_raw_records_dropped_count=16,g_sd_raw_records_flushed_count=17,g_sd_raw_records_io_lost_count=18,g_sd_write_error_count=19,g_sd_max_write_ms=20;
@@ -79,7 +79,7 @@ int main(void){
  assert((captured[1]&0xffffff00U)==0x17bd0100U);
  assert(calls==2&&captured[23]==1&&captured[0]==1&&captured[4]==1000);
  assert(stats_sent==2); /* DAQ_SD_WRITE_STATS with every report, refused or not */
- assert(captured[5]==123&&captured[6]==5&&captured[11]==34&&captured[12]==31);
+ assert(captured[5]==123&&captured[6]==(5U|(0x10U<<16))&&captured[11]==34&&captured[12]==31);
  /* Config identity: tag, CRC, flags; the generic word-13..15 flags stay clear. */
  assert(captured[13]==0x31474643U&&captured[14]==0xabcdef01U&&captured[15]==0x11fU);
  assert(!(captured[1]&(4U|8U|64U)));

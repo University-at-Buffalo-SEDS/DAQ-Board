@@ -7,8 +7,8 @@
 #
 # Modules this board uses (docs/corelib.md): HEALTH and the STAMP accessors
 # (header only), LOG bound to the board at build time through
-# Core/Inc/board_corelib_port.h. SAFETY is always built but not called yet.
-# ROUTER, CRC32 and PERSIST stay in the board (docs/corelib.md says why).
+# Core/Inc/board_corelib_port.h, SAFETY (always built). ROUTER, CRC32 and
+# PERSIST stay in the board (docs/corelib.md says why).
 include(FetchContent)
 if(POLICY CMP0169)
     cmake_policy(SET CMP0169 OLD)

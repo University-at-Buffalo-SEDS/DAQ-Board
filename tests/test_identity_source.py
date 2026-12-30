@@ -48,7 +48,7 @@ class IdentitySourceTests(unittest.TestCase):
 
 
     def test_sedsnet_10_source_without_batch_tuning_is_rejected_before_schema_mutation(self):
-        # telemetry.c sets batch_max_delay_ms, which SEDSnet 11.0.0 added.
+        # CoreLib (called from telemetry.c) sets batch_max_delay_ms, which SEDSnet 11.0.0 added.
         result, copied = self.prepare(
             "int seds_endpoint_identity(const char *, unsigned, unsigned *);\n"
             "int seds_dtype_identity(const char *, unsigned, unsigned *);\n"

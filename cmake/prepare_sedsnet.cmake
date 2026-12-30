@@ -21,7 +21,8 @@ foreach(_identity_api IN ITEMS seds_endpoint_identity seds_dtype_identity
     endif()
 endforeach()
 
-# telemetry.c sets SedsRuntimeTuningConfig.batch_max_delay_ms, which SEDSnet
+# CoreLib (seds_core_tuning_no_batch, called from telemetry.c) sets
+# SedsRuntimeTuningConfig.batch_max_delay_ms, which SEDSnet
 # 11.0.0 added (the C struct grew by four fields). A stale 10.x cache or
 # override would not compile against it; say why before the build does.
 string(FIND "${_sedsnet_identity_header}" "batch_max_delay_ms" _batch_field_found)

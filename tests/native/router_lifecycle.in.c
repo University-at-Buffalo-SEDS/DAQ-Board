@@ -6,6 +6,7 @@
 #include <errno.h>
 static void pause_registration(void);
 #include "sedsnet_config.h"
+#include "seds/corelib.h"
 #include "flight_state_cache.h"
 #include "persistent_store.h"
 #include <assert.h>

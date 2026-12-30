@@ -38,7 +38,7 @@ extern int telemetry_router_leave(void);
 #endif
 #include "sedsnet_config.h"
 #ifdef TELEMETRY_ENABLED
-#include <seds/corelib.h> /* LOG (docs/corelib.md) */
+#include <seds/corelib.h> /* LOG, SAFETY (docs/corelib.md) */
 #endif
 #include "board_packet_store.h"
 #ifdef TELEMETRY_USE_TLSF
@@ -220,6 +220,50 @@ static SedsResult telemetry_apply_local_unix_time_locked(SedsRouter *router) {
                                                        second, millisecond);
 }
 
+#ifdef TELEMETRY_ENABLED
+/* Safety traffic outranks SEDSnet network control (time sync); data stays
+ * below. SEDSnet's urgent table, through CoreLib SAFETY (docs/corelib.md):
+ * ABORT and FLIGHT_COMMAND, the two types this board declared before.
+ * VALVE_COMMAND and ACTUATOR_COMMAND join at the SEDSnet 11.1 bump. */
+SEDS_CORE_SAFETY_TABLE(k_telemetry_safety, SEDS_DT_ABORT, SEDS_DT_FLIGHT_COMMAND);
+
+/* Optional services that failed, sent in BOARD_HEALTH word 6 bits 16..23
+ * (board_health.c), the bits PowerBoard26 uses: 0x10 = the safety types were
+ * not declared urgent. */
+#define TELEMETRY_SERVICE_SAFETY 0x10U
+#define TELEMETRY_SERVICE_RETRY_MS 5000U
+volatile uint32_t g_telemetry_service_faults;
+volatile int32_t g_telemetry_service_last_error;
+static uint32_t g_telemetry_safety_retry_ms;
+
+/* Every type is checked before any is declared (an unknown type declares
+ * none; a full urgent table keeps the ones declared before it). A refusal
+ * never stops the board: the router, CAN, discovery and BOARD_HEALTH
+ * keep running; it is printed ("failed services 0x10"), reported in
+ * BOARD_HEALTH word 6 bit 20 and retried every TELEMETRY_SERVICE_RETRY_MS
+ * from the time-sync poll. The type it stopped at is
+ * seds_core_safety_failed_type(). */
+static void telemetry_declare_safety_locked(void) {
+  const seds_core_status_t status = seds_core_declare_safety_types(&k_telemetry_safety);
+  if (status == SEDS_CORE_OK) {
+    g_telemetry_service_faults &= ~TELEMETRY_SERVICE_SAFETY;
+    g_telemetry_safety_retry_ms = 0U;
+    return;
+  }
+  g_telemetry_service_faults |= TELEMETRY_SERVICE_SAFETY;
+  g_telemetry_service_last_error = (int32_t)status;
+  printf("Error: failed services 0x%lx (%d)\r\n", (unsigned long)TELEMETRY_SERVICE_SAFETY, (int)status);
+  g_telemetry_safety_retry_ms = (uint32_t)tx_raw_now_ms_locked() + TELEMETRY_SERVICE_RETRY_MS;
+  if (g_telemetry_safety_retry_ms == 0U) g_telemetry_safety_retry_ms = 1U;
+}
+
+static void telemetry_retry_safety_locked(void) {
+  if ((g_telemetry_service_faults & TELEMETRY_SERVICE_SAFETY) == 0U) return;
+  if ((int32_t)((uint32_t)tx_raw_now_ms_locked() - g_telemetry_safety_retry_ms) < 0) return;
+  telemetry_declare_safety_locked();
+}
+#endif
+
 static SedsResult telemetry_configure_timesync_locked(SedsRouter *router) {
   SedsResult result;
 
@@ -227,9 +271,11 @@ static SedsResult telemetry_configure_timesync_locked(SedsRouter *router) {
     return SEDS_BAD_ARG;
   }
 
-  /* Safety traffic outranks SEDSnet network control (time sync); data stays below. */
-  (void)seds_dtype_set_scheduling_class((uint32_t)SEDS_DT_ABORT, -1);
-  (void)seds_dtype_set_scheduling_class((uint32_t)SEDS_DT_FLIGHT_COMMAND, -1);
+#ifdef TELEMETRY_ENABLED
+  /* The safety types first, before time sync, as they always were. A
+   * refusal does not fail the router (see telemetry_declare_safety_locked). */
+  telemetry_declare_safety_locked();
+#endif
   result = seds_router_configure_timesync(
       router, true, telemetry_timesync_role(), telemetry_timesync_priority(),
       (uint64_t)TELEMETRY_TIMESYNC_SOURCE_TIMEOUT_MS,
@@ -574,6 +620,7 @@ static SedsResult telemetry_poll_timesync_locked(void) {
                                         telemetry_router_us(can_sent_us));
     }
   }
+  telemetry_retry_safety_locked();
   const SedsResult result = seds_router_poll_timesync(g_router.r, NULL);
   telemetry_update_network_health(g_router.r);
   return result;
@@ -827,21 +874,17 @@ static SedsResult init_telemetry_router_locked(void) {
   result = board_packet_store_init();
   if (result != SEDS_OK) return result;
 
-  /* Never try zstd payload compression on transmit. ZSTD_compress keeps a
+  /* CoreLib's read-modify-write of the runtime tuning (docs/corelib.md):
+   * payload_compress_threshold = SIZE_MAX and batch_max_delay_ms = 0.
+   * Never try zstd payload compression on transmit: ZSTD_compress keeps a
    * 3.8 KiB context on the calling stack and then mallocs a workspace of at
    * least 18.9 KiB from the newlib heap, which here has 1,864 B free, so
    * every attempt failed after spending ~4.5 KiB of the router thread's stack
-   * and the payload went out uncompressed anyway. */
-  SedsRuntimeTuningConfig tuning;
-  result = seds_get_runtime_tuning_config(&tuning);
-  if (result != SEDS_OK) return result;
-  tuning.payload_compress_threshold = SIZE_MAX;
-  /* SEDSnet 11 delta batching stays off on this board: data frames leave
-   * at once, as with 10.0.x. The firmware is also built without
-   * SEDSNET_BATCH_DELTA (cmake/sedsnet_fetch.cmake); 0 is the off value. */
-  tuning.batch_max_delay_ms = 0U;
-  result = seds_set_runtime_tuning_config(&tuning);
-  if (result != SEDS_OK) return result;
+   * and the payload went out uncompressed anyway. SEDSnet 11 delta batching
+   * stays off on this board: data frames leave at once, as with 10.0.x. The
+   * firmware is also built without SEDSNET_BATCH_DELTA
+   * (cmake/sedsnet_fetch.cmake); 0 is the off value. */
+  if (seds_core_tuning_no_batch(true) != SEDS_CORE_OK) return SEDS_ERR;
 
   /* Keep one clock origin through construction and initial queue service. */
   g_router.start_time = tx_raw_now_ms_locked();

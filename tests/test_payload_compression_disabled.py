@@ -11,6 +11,7 @@ the router's side-TX path.
 from pathlib import Path
 import re
 import unittest
+from corelib_src import corelib_src
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,19 +22,33 @@ def _init_function(source: str) -> str:
     return source[match.start():source.index('\n}\n', match.start()) + 3]
 
 
+def _corelib_tuning(field: str, value: str):
+    """CoreLib's seds_core_tuning_no_batch(): get, set the field, set."""
+    source = corelib_src('safety.c').read_text()
+    match = re.search(r'seds_core_status_t seds_core_tuning_no_batch\(bool also_no_compress\)\s*\{', source)
+    assert match, 'seds_core_tuning_no_batch not found in CoreLib'
+    body = source[match.start():source.index('\n}\n', match.start()) + 3]
+    get = body.find('seds_get_runtime_tuning_config(&tuning)')
+    assign = re.search(r'tuning\.' + field + r'\s*=\s*' + value + r'\s*;', body)
+    set_ = body.find('seds_set_runtime_tuning_config(&tuning)')
+    return get, assign, set_, body
+
+
 class PayloadCompressionDisabledTests(unittest.TestCase):
     def test_router_tuning_disables_transmit_compression_before_router_creation(self):
         init = _init_function((ROOT / 'Core/Src/telemetry.c').read_text())
-        get = init.find('seds_get_runtime_tuning_config(&tuning)')
-        threshold = re.search(r'tuning\.payload_compress_threshold\s*=\s*SIZE_MAX\s*;', init)
-        set_ = init.find('seds_set_runtime_tuning_config(&tuning)')
+        # CoreLib SAFETY's no-batch tuning, with compression off too, runs
+        # before the router exists and its result is checked.
+        call = init.find('seds_core_tuning_no_batch(true)')
         create = init.find('seds_router_new')
-        self.assertIsNotNone(threshold, 'transmit-side payload compression must be disabled')
+        self.assertGreaterEqual(call, 0, 'transmit-side payload compression must be disabled')
+        self.assertTrue(call < create, 'disable compression in the runtime tuning before the router exists')
+        self.assertRegex(init[call - 4:create], r'if \(seds_core_tuning_no_batch\(true\) != SEDS_CORE_OK\)')
+        get, threshold, set_, body = _corelib_tuning('payload_compress_threshold', 'SIZE_MAX')
+        self.assertIsNotNone(threshold, 'CoreLib must set payload_compress_threshold = SIZE_MAX')
         self.assertGreaterEqual(get, 0, 'tuning must start from the SDK defaults')
-        self.assertTrue(get < threshold.start() < set_ < create,
-                        'disable compression in the runtime tuning before the router exists')
-        # The get/set results are checked like every other init step.
-        self.assertRegex(init[set_:create], r'if \(result != SEDS_OK\)')
+        self.assertTrue(get < threshold.start() < set_)
+        self.assertIn('if (also_no_compress)', body[get:threshold.start()])
 
     def test_stdint_provides_size_max(self):
         source = (ROOT / 'Core/Src/telemetry.c').read_text()
