@@ -15,6 +15,7 @@ is fresh while the board has known of that epoch for at most the window.
 """
 from pathlib import Path
 import os,subprocess,tempfile,unittest
+from corelib_src import corelib_include
 ROOT=Path(__file__).resolve().parents[1]
 def launchcore_source():
  try:
@@ -178,7 +179,7 @@ class RecoveryTimeSteps(unittest.TestCase):
   (p/'steps.c').write_text(harness.replace(TICK_OLD,TICK_NEW)+MAIN)
   names=['board_recovery_wire.c','board_recovery_boot.c','board_recovery_transport.c','flight_state_cache.c','persistent_store.c','board_recovery_query.c','board_recovery_floor.c','board_commissioning.c','ota_stream.c']
   cls.exe=p/'steps'
-  subprocess.run(['cc','-DEXPECTED_CAP=32','-DTELEMETRY_ENABLED=1','-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-function','-fsanitize=address,undefined','-I'+str(fixture),'-I'+str(ROOT/'Core/Inc'),'-I'+str(ROOT/'Bootloader'),'-I'+str(sdk/'C-Headers'),'-I'+str(lc/'bootloader/include'),'-I'+str(lc/'update_lib/include'),*[str(ROOT/'Core/Src'/n)for n in names],str(lc / 'bootloader/src/storage.c'),str(lc/'bootloader/src/persist.c'),str(lc/'bootloader/src/crc32.c'),str(p/'steps.c'),'-o',str(cls.exe)],check=True)
+  subprocess.run(['cc','-DEXPECTED_CAP=32','-DTELEMETRY_ENABLED=1','-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-function','-fsanitize=address,undefined','-I'+str(fixture),'-I'+str(ROOT/'Core/Inc'),'-I'+str(corelib_include()),'-I'+str(ROOT/'Bootloader'),'-I'+str(sdk/'C-Headers'),'-I'+str(lc/'bootloader/include'),'-I'+str(lc/'update_lib/include'),*[str(ROOT/'Core/Src'/n)for n in names],str(lc / 'bootloader/src/storage.c'),str(lc/'bootloader/src/persist.c'),str(lc/'bootloader/src/crc32.c'),str(p/'steps.c'),'-o',str(cls.exe)],check=True)
  @classmethod
  def tearDownClass(cls):cls.tmp.cleanup()
  def run_case(self,name):

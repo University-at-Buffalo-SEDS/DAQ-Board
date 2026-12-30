@@ -229,6 +229,10 @@ if(ENABLE_TELEMETRY AND ENABLE_TELEMETRY_BOARD_LINK_UART)
     add_compile_definitions(TELEMETRY_BOARD_LINK_UART)
 endif()
 
+# SEDS CoreLib v0.1.1, pinned by commit (docs/corelib.md). After SEDSnet and
+# the TELEMETRY_ENABLED definition, so CoreLib builds with the same flags.
+include(cmake/seds_corelib_fetch.cmake)
+
 # ST-Link bench link on USART1 (the STLINK-V3 virtual COM port, see
 # docs/stlink-bench.md). USART1 belongs to the board-link UART transport
 # when that is built, so the bench link is left out then.

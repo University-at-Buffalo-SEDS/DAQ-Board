@@ -1,6 +1,7 @@
 from pathlib import Path
 import json,re,subprocess,tempfile,unittest
 from checked_router_fixture import checked_hooks
+from corelib_src import corelib_include
 ROOT=Path(__file__).resolve().parents[1]
 class BoardHealthTests(unittest.TestCase):
  def test_actual_producer_is_bounded_exact_and_optional(self):
@@ -12,6 +13,7 @@ class BoardHealthTests(unittest.TestCase):
 #include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
+#include "seds/core/health.h"
 typedef int SedsRouter;
 typedef int SedsResult;
 #define SEDS_OK 0
@@ -101,7 +103,7 @@ int main(void){
   with tempfile.TemporaryDirectory() as tmp:
    for label,flags in [('tlsf',['-DTELEMETRY_ENABLED','-DTELEMETRY_USE_TLSF']),('threadx',['-DTELEMETRY_ENABLED']),('disabled',[])]:
     binary=Path(tmp)/label
-    subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror',*flags,'-x','c','-','-o',str(binary)],input=harness,text=True,check=True)
+    subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-I'+str(corelib_include()),*flags,'-x','c','-','-o',str(binary)],input=harness,text=True,check=True)
     subprocess.run([str(binary)],check=True)
  def test_schema_and_header_use_matching_canonical_u32_identity(self):
   definitions=json.loads((ROOT/'config/sedsnet.json').read_text())

@@ -14,6 +14,7 @@ import tempfile
 import unittest
 from native_sdk import prepare_native_sdk
 from test_refused_reliable_ack import definition
+from corelib_src import corelib_include
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = [
@@ -37,7 +38,7 @@ class NetworkTimeStepTests(unittest.TestCase):
             source.write_text(code)
             exe = path / 'steps'
             command = ['cc', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
-                       '-fsanitize=address,undefined', '-DTELEMETRY_ENABLED=1', '-I' + str(ROOT / 'Core/Inc'),
+                       '-fsanitize=address,undefined', '-DTELEMETRY_ENABLED=1', '-I' + str(ROOT / 'Core/Inc'), '-I' + str(corelib_include()),
                        '-I' + str(Path(sdk['header']).parent), str(source), sdk['archive'],
                        '-lpthread', '-lm']
             if sys.platform.startswith('linux'):

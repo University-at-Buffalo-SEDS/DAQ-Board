@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from native_sdk import prepare_native_sdk
 from router_lifecycle_fixture import MOCK_HEADERS, assemble
+from corelib_src import corelib_include
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -27,7 +28,7 @@ class RouterLifecycleTests(unittest.TestCase):
         command = ['cc', '-std=c11', '-D_XOPEN_SOURCE=700', '-DTELEMETRY_ENABLED=1',
                    '-Wall', '-Wextra', '-Werror', '-g', '-fsanitize=address,undefined',
                    '-DCACHE_SOURCE="' + str(ROOT / 'Core/Src/flight_state_cache.c') + '"',
-                   '-I' + str(cls.path), '-I' + str(ROOT / 'Core/Inc'),
+                   '-I' + str(cls.path), '-I' + str(ROOT / 'Core/Inc'), '-I' + str(corelib_include()),
                    '-I' + str(Path(cls.sdk['header']).parent), str(source), cls.sdk['archive']]
         # C-call redirection in the fixture forwards to the real library;
         # GNU --wrap and Linux-only -ldl are not required on macOS.

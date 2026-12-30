@@ -5,6 +5,7 @@
 #include "daq_calibration.h"
 #include "telemetry.h"
 #include "main.h"
+#include "seds/core/health.h"
 #include "sd_card.h"
 #include "sd_write_stats.h"
 #include "daq_input_faults.h"
@@ -45,15 +46,17 @@ void board_health_poll(SedsRouter *router)
   if ((uint32_t)(now - last_report_ms) < 5000U) return;
   last_report_ms = now;
 
-  uint32_t words[24] = {1U, 2U, (uint32_t)uptime, (uint32_t)(uptime >> 32U), BOARD_UPTIME_FREQUENCY_HZ};
+  /* Words 0..4 and the TLSF words are the layout every board shares
+   * (CoreLib HEALTH); word 6 and words 11..23 are this board's. */
+  uint32_t words[SEDS_CORE_HEALTH_WORDS];
+  seds_core_health_begin(words, uptime, BOARD_UPTIME_FREQUENCY_HZ);
   const uint32_t saved = __get_PRIMASK(); __disable_irq();
   words[5] = g_watchdog_reset_flags; words[6] = g_watchdog_missing_mask;
 #ifdef TELEMETRY_USE_TLSF
   /* Exact existing occupied-byte counters. Avoid interrupt-disabled heap
    * walks, and do not mislabel occupied headroom as contiguous free space. */
-  words[1] |= 1U;
-  words[7] = g_telemetry_tlsf_live_bytes; words[8] = g_telemetry_tlsf_peak_bytes;
-  words[9] = g_telemetry_tlsf_region_bytes; words[10] = g_telemetry_tlsf_failures;
+  seds_core_health_put_tlsf(words, g_telemetry_tlsf_live_bytes, g_telemetry_tlsf_peak_bytes,
+                            g_telemetry_tlsf_region_bytes, g_telemetry_tlsf_failures);
 #endif
   words[12] = board_health_can_rx_drops();
 #if !defined(DISABLE_SD_CARD) || DISABLE_SD_CARD == 0

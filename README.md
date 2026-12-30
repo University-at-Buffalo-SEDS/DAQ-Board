@@ -4,7 +4,9 @@
 
 The DAQ Board targets the STM32U585 and samples fill-system instrumentation for
 publication over the SEDSNet CAN-FD network. The board uses rolling SEDSNet `main` and
-SEDS LaunchCore 4.2 (pinned commit), fetched by CMake without submodules.
+SEDS LaunchCore 4.2 (pinned commit) and SEDS CoreLib 0.1.1 (pinned commit;
+the shared BOARD_HEALTH words and stamp accessors, see
+[docs/corelib.md](docs/corelib.md)), fetched by CMake without submodules.
 
 The bootloader is a LaunchCore 3.0 signing bootloader: it runs only images
 signed with the team key (`keys/seds-signing.pub`), so `./build.py build`

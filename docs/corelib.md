@@ -1,0 +1,46 @@
+# SEDS CoreLib on the DAQ Board
+
+DAQ-Board takes [SEDS CoreLib](https://github.com/University-at-Buffalo-SEDS/seds-corelib),
+the shared application code of the SEDS boards, after the PowerBoard26 pilot.
+It uses CoreLib v0.1.1, pinned by commit
+`19e854fc985ec19355682ad91b678d36b40530c6` in `cmake/seds_corelib_fetch.cmake`,
+the same way as LaunchCore: the checkout is cached in
+`.deps/seds-corelib-<commit>/` (it survives `build.py clean`, and with that
+commit there no network is needed), and a cached checkout at any other commit
+is fetched again. `-DFETCHCONTENT_SOURCE_DIR_SEDS_CORELIB=/path` builds
+against a local CoreLib checkout instead.
+
+CoreLib is built with the board's toolchain and flags (it is added after
+SEDSnet and `TELEMETRY_ENABLED`), only with the modules below, and with
+`SEDS_CORE_FAIL_REPORT=OFF` (a failure is the returned status; no text tables).
+The release link is not LTO: CoreLib is an ordinary static library built
+with the board's flags (`-ffunction-sections -fdata-sections`), and the link
+keeps only the functions the board calls. STAMP and HEALTH are header-only
+(inline). Without telemetry (`--no-telemetry`) only CoreLib's include path
+is used.
+
+## Where the code lives now
+
+| was in this repository | now | this board's name for it |
+|---|---|---|
+| `board_temperature_math.h` | CoreLib HEALTH `seds_core_temperature_convert()` / `seds_core_temperature_pack()` | `board_temperature_math.h` keeps `board_temperature_convert/pack` as macros |
+| BOARD_HEALTH words 0..4 and the TLSF words 7..10 with flag bit 0 in `board_health_poll()` | CoreLib HEALTH `seds_core_health_begin()`, `seds_core_health_put_tlsf()` | word 6 (watchdog missing mask), words 11..23 (SD, configuration, ADC blocks) and the board flags stay in `board_health.c` |
+| `board_stamp_epoch()` / `board_stamp_ms()` in `board_stamp.h` | CoreLib STAMP `seds_core_stamp_epoch()` / `seds_core_stamp_ms()` | `board_stamp.h` keeps both names as macros |
+
+## Not moved yet
+
+- **`board_stamp_key()`**: not identical. This board refuses
+  `ms >= 2^48 - 1`, CoreLib's `seds_core_stamp_key()` only `ms > 2^48 - 1`
+  (one value later; CoreLib `docs/migration.md`, drift 7). The key stays in
+  `board_stamp.h` until that drift is settled in its own change.
+- **LOG, ROUTER, CRC32, SAFETY**: later commits (see below as they land).
+- **PERSIST**: new in CoreLib; the board's `persistent_store` records are not
+  replaced by CoreLib 0.1.1.
+
+## Tests
+
+`tests/corelib_src.py` finds the pinned CoreLib checkout (or
+`SEDS_CORELIB_DIR` / `FETCHCONTENT_SOURCE_DIR_SEDS_CORELIB`) and clones the
+pinned commit into `.deps/` when no build has fetched it yet. Host tests that
+compile board sources take `-I corelib_include()`; tests that read moved code
+read `corelib_src("log.c")`.

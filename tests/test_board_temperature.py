@@ -1,5 +1,6 @@
 from pathlib import Path
 import subprocess, tempfile, unittest
+from corelib_src import corelib_include
 ROOT=Path(__file__).resolve().parents[1]
 class TemperatureTests(unittest.TestCase):
  def test_factory_ratio_and_wire_backward_compatibility(self):
@@ -30,5 +31,5 @@ int main(void) {
 """
   with tempfile.TemporaryDirectory() as d:
    p=Path(d);(p/'test.c').write_text(c)
-   subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined','-I'+str(ROOT/'Core/Inc'),str(p/'test.c'),'-o',str(p/'test')],check=True)
+   subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined','-I'+str(ROOT/'Core/Inc'),'-I'+str(corelib_include()),str(p/'test.c'),'-o',str(p/'test')],check=True)
    subprocess.run([str(p/'test')],check=True)

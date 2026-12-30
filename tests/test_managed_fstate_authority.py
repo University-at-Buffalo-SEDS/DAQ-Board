@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from corelib_src import corelib_include
 ROOT=Path(__file__).resolve().parents[1]
 def function(t,name):
  i=t.index(name+'(');start=t.rfind('\n',0,i)+1;j=t.index('{',i);depth=1;k=j+1
@@ -53,6 +54,6 @@ class ManagedAuthorityTests(unittest.TestCase):
   '''.replace('READY_GUARD','true' if ROOT.name in ['ActuatorBoard26','ValveBoard26'] else 'ready')
   with tempfile.TemporaryDirectory() as tmp:
    d=Path(tmp);p=d/'probe.c';p.write_text(code);exe=d/'probe'
-   subprocess.run(['cc','-std=c17','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-g','-I'+str(ROOT/'Core/Inc'),str(p),'-o',str(exe)],check=True,capture_output=True)
+   subprocess.run(['cc','-std=c17','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-g','-I'+str(ROOT/'Core/Inc'),'-I'+str(corelib_include()),str(p),'-o',str(exe)],check=True,capture_output=True)
    for case in ['inactive_nonGS','matrix']:
     subprocess.run([str(exe),case],check=True,capture_output=True)
