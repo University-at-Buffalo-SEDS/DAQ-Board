@@ -1,4 +1,5 @@
 """Read synthetic, already-completed conversions through the production queue."""
+import sys
 import pathlib
 import subprocess
 import tempfile
@@ -20,7 +21,7 @@ class SampleReaderTests(unittest.TestCase):
             'cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
             '-fsanitize=undefined', '-ffunction-sections', '-fdata-sections',
             '-I', str(folder), '-I', str(ROOT / 'Core/Inc'), '-I', str(ROOT / 'Core/Src'),
-            str(ROOT / 'tests/native/mcp3564r_sample_reader.in.c'), '-Wl,--gc-sections',
+            str(ROOT / 'tests/native/mcp3564r_sample_reader.in.c'), '-Wl,-dead_strip' if sys.platform == 'darwin' else '-Wl,--gc-sections',
             '-lm', '-o', str(cls.binary),
         ], check=True)
 

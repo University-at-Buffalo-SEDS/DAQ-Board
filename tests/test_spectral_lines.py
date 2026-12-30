@@ -22,9 +22,15 @@ a model with an assumed artefact, not a bench capture: on hardware, compare
 spectra of the published KG1000 stream at rest before and after."""
 import math
 import random
+import sys
 import unittest
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    if sys.platform != 'darwin':
+        raise
+    raise unittest.SkipTest('numpy is not installed on this Mac (pip install numpy runs it)')
 
 import acq_sim_support as sim
 

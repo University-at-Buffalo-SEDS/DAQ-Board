@@ -12,6 +12,7 @@ import os
 import re
 import pathlib
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -125,7 +126,10 @@ class SdThroughputTest(unittest.TestCase):
         type(self).builds += 1
         binary = pathlib.Path(self.tmp.name) / f'model-{self.builds}'
         flags = [f'-D{key}={value}U' for key, value in defines.items()]
-        subprocess.run(['cc', '-std=gnu11', '-O1', '-Wall', '-Wno-unused-function', '-Werror',
+        # Apple clang on arm64 fuses a + b * c into one FMA by default, which rounds the harness's
+        # float sample values differently from the x86-64 GCC build the golden bytes came from.
+        contract = ['-ffp-contract=off'] if sys.platform == 'darwin' else []
+        subprocess.run(['cc', '-std=gnu11', '-O1', '-Wall', '-Wno-unused-function', '-Werror', *contract,
                         *self.includes, *flags, str(HARNESS), str(self.filex), '-o', str(binary)],
                        check=True)
         env = dict(os.environ)
