@@ -173,10 +173,10 @@ static bool telemetry_unix_ms_to_utc(uint64_t unix_ms, int32_t *year, uint8_t *m
         uint32_t month_start = days_before_month[m - 1U];
         uint32_t month_end =
             (m < 12U) ? days_before_month[m] : (uint32_t)(leap ? 366U : 365U);
-        if (leap && m > 2U) {
-          month_start += 1U;
-          month_end += 1U;
-        }
+        /* In a leap year February ends a day later and every later month starts a
+         * day later (adding the day from March on only made 29 February "March 0"). */
+        if (leap && m > 2U) month_start += 1U;
+        if (leap && m >= 2U && m < 12U) month_end += 1U;
         if (day_of_year < month_end) {
           *year = y;
           *month = m;
