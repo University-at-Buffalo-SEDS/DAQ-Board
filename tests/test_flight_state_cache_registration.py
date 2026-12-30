@@ -107,7 +107,7 @@ class CacheRegistrationTests(unittest.TestCase):
         for name,content in HEADERS.items(): (cls.path/name).write_text(content)
         (cls.path/'harness.c').write_text(HARNESS)
         cls.exe=cls.path/'registration'
-        subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-DTELEMETRY_ENABLED=1',
+        subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-Wno-attributes','-DTELEMETRY_ENABLED=1',
                         '-DCACHE_SOURCE="'+str(ROOT/'Core/Src/flight_state_cache.c')+'"',
                         '-I'+str(cls.path),'-I'+str(ROOT/'Core/Inc'),str(cls.path/'harness.c'),'-o',str(cls.exe)],check=True)
     @classmethod

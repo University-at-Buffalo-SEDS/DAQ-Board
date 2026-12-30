@@ -17,7 +17,7 @@ class OtaLifecycleTests(unittest.TestCase):
   authority=text[text.index('static SedsRouter *recovery_router;'):text.index('static SedsResult commissioning_status')]
   with tempfile.TemporaryDirectory(prefix='ota-lifecycle-') as tmp:
    p=Path(tmp);a=p/'authority.c';a.write_text('#include "board_recovery_transport.h"\n#include "board_recovery_floor.h"\n#include "persistent_store.h"\n'+authority)
-   cmd=['cc','-std=c11','-DTELEMETRY_ENABLED','-Wall','-Wextra','-Werror','-g','-fsanitize=address,undefined','-fno-omit-frame-pointer','-fno-pie','-no-pie']
+   cmd=['cc','-std=c11','-DTELEMETRY_ENABLED','-Wall','-Wextra','-Werror','-Wno-attributes','-g','-fsanitize=address,undefined','-fno-omit-frame-pointer','-fno-pie','-no-pie']
    # Select by the board layout, never the checkout directory name.
    if BOARD=='DAQ-Board':cmd+=['-DDATA4_DAQ']
    cmd+=['-I'+str(fixture),'-I'+str(ROOT/'Core/Inc'),'-I'+str(corelib_include()),'-I'+str(ROOT/'Bootloader'),*[str(ROOT/'Core/Src'/n) for n in ['ota_stream.c','flight_state_cache.c','board_recovery_query.c']],str(a),str(fixture/'harness.c'),'-o',str(p/'test')]

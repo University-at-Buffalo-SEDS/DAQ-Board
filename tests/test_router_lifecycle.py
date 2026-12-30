@@ -26,7 +26,7 @@ class RouterLifecycleTests(unittest.TestCase):
         source.write_text(assemble(ROOT))
         cls.exe = cls.path / 'lifecycle'
         command = ['cc', '-std=c11', '-D_XOPEN_SOURCE=700', '-DTELEMETRY_ENABLED=1',
-                   '-Wall', '-Wextra', '-Werror', '-g', '-fsanitize=address,undefined',
+                   '-Wall', '-Wextra', '-Werror', '-Wno-attributes', '-g', '-fsanitize=address,undefined',
                    '-DCACHE_SOURCE="' + str(ROOT / 'Core/Src/flight_state_cache.c') + '"',
                    '-I' + str(cls.path), '-I' + str(ROOT / 'Core/Inc'), '-I' + str(corelib_include()),
                    '-I' + str(Path(cls.sdk['header']).parent), str(source),

@@ -122,6 +122,7 @@ def _build_and_run(code: str, headers=None, sources=()) -> None:
         (p / 'harness.c').write_text(code)
         exe = p / 'test'
         subprocess.run(['cc', '-DTELEMETRY_ENABLED=1', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                        '-Wno-attributes',
                         '-Wno-unused-function', '-I', str(p), '-I', str(ROOT / 'Core/Inc'),
                         *[str(ROOT / s) for s in sources], str(p / 'harness.c'), '-o', str(exe)],
                        check=True)

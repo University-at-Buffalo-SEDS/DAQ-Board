@@ -63,7 +63,10 @@ def usable(path):
 def owned(cache, path, name):
     """Return `path` only if it is a real entry called `name` inside this selector's cache."""
     root = cache.resolve(strict=True)
-    if len(root.parts) < 3 or root == Path(os.path.expanduser('~')).resolve():
+    depth = len(root.parts)
+    if sys.platform == 'darwin' and root.parts[:2] == ('/', 'private'):
+        depth -= 1  # macOS: /tmp, /var and /etc resolve into /private, so /private/tmp is as shallow as /tmp.
+    if depth < 3 or root == Path(os.path.expanduser('~')).resolve():
         raise RuntimeError(f'Refusing to clean SEDSnet cache at unsafe location {root}')
     if path.name != name or path.is_symlink():
         raise RuntimeError(f'Refusing to clean unexpected SEDSnet cache entry {path}')

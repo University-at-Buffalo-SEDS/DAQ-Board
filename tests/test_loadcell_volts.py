@@ -152,6 +152,7 @@ class LoadcellVoltsTests(unittest.TestCase):
         (p / "harness.c").write_text(HARNESS)
         cls.exe = p / "test"
         subprocess.run(["cc", "-DTELEMETRY_ENABLED=1", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                        "-Wno-attributes",
                         "-Wno-missing-prototypes", "-fsanitize=address,undefined",
                         "-I", str(p), "-I", str(ROOT / "Core/Inc"),
                         str(p / "daq_calibration_under_test.c"), str(p / "harness.c"),

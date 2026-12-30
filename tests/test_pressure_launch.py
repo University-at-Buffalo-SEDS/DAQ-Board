@@ -106,7 +106,7 @@ static void receive_at(uint64_t captured_utc){
  SedsPacketView p={SEDS_DT_VALVE_PRESSURE_SD_V1,wire,sizeof wire,"VB",2};
  assert(pressure_sd_receive(&p,0)==SEDS_OK);memset(wire,0xa5,sizeof wire);
 }
-static void drain(void){while(sd_service_pressure_rows());assert(!count&&!g_sd_pressure_pending);}
+static void drain(void){while(sd_service_pressure_rows()){}assert(!count&&!g_sd_pressure_pending);}
 static void advance(uint64_t ms){utc+=ms;local+=ms;}
 int main(void){
  _Static_assert(sizeof(sd_pressure_message_t)==64,"ARM-sized message cannot grow");

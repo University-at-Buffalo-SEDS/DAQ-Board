@@ -172,15 +172,17 @@ class NativeSDKSetupTests(unittest.TestCase):
         (old / 'Cargo.toml').write_text('[package]\nname="SEDSnet"\nversion="4.3.5"\n')
         (self.root / 'build/Release/CMakeCache.txt').write_text(
             '// Selected SDK source\n\nSEDSNET_DIR:PATH=' + str(old) + '\n\n// Configured branch\nSEDSNET_GIT_REF:STRING=dev\n\nSEDSNET_OFFLINE:BOOL=ON\n')
+        # select_source() resolves paths; macOS temporary folders resolve into /private.
         with patch.object(sdk, 'run', return_value=str(self.source)) as selector:
             chosen = sdk.select_source(self.root, self.root / 'build/host-sdk', {})
-        self.assertEqual(chosen, self.source)
+        self.assertEqual(chosen, self.source.resolve())
         argv = selector.call_args.args[0]
         self.assertEqual(argv[argv.index('--ref') + 1], 'dev')
         self.assertIn('--offline', argv)
-        self.assertIn(str(old), argv)
+        self.assertIn(str(old.resolve()), argv)
         with patch.object(sdk, 'run', side_effect=AssertionError('explicit source must never fetch')):
-            self.assertEqual(sdk.select_source(self.root, self.root / 'build/host-sdk', self.env), self.source)
+            self.assertEqual(sdk.select_source(self.root, self.root / 'build/host-sdk', self.env),
+                             self.source.resolve())
 
     def test_published_override_checks_ignored_cargo_lock(self):
         archive = self.path / 'public.a'

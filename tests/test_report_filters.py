@@ -15,7 +15,9 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 def run_c(code):
     with tempfile.TemporaryDirectory() as tmp:
         exe = pathlib.Path(tmp) / 't'
-        subprocess.run(['cc', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+        # Not every harness calls every static helper: clang (Apple's too) warns on unused ones where GCC does not.
+        subprocess.run(['cc', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
+                        '-fsanitize=address,undefined',
                         '-I', str(ROOT / 'Core/Inc'), '-x', 'c', '-', '-lm', '-o', str(exe)],
                        input=code, text=True, check=True, capture_output=True)
         return subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout

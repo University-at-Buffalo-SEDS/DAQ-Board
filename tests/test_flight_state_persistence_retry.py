@@ -91,6 +91,7 @@ class FlightStatePersistenceRetryTests(unittest.TestCase):
         (p / "harness.c").write_text(PRELUDE + CASES)
         cls.exe = p / "test"
         subprocess.run(["cc", "-DTELEMETRY_ENABLED=1", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                        "-Wno-attributes",
                         "-Wno-unused-function", "-fsanitize=address,undefined", "-I", str(p),
                         "-I", str(ROOT / "Core/Inc"), str(ROOT / "Core/Src/flight_state_cache.c"),
                         str(ROOT / "Core/Src/board_recovery_query.c"), str(p / "harness.c"),

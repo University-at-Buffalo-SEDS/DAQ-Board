@@ -120,6 +120,7 @@ class CalibrationPersistRetryTests(unittest.TestCase):
         (p / "harness.c").write_text(HARNESS)
         cls.exe = p / "test"
         subprocess.run(["cc", "-DTELEMETRY_ENABLED=1", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                        "-Wno-attributes",
                         "-fsanitize=address,undefined", "-I", str(p), "-I", str(ROOT / "Core/Inc"),
                         str(ROOT / "Core/Src/daq_calibration.c"), str(p / "harness.c"),
                         "-lm", "-o", str(cls.exe)], check=True)

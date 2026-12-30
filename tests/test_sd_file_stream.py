@@ -44,7 +44,9 @@ def run_c(code, extra=(), flags=(), args=()):
         code = '#include <stddef.h>\n#include <stdint.h>\n' + crc_source() + code
     with tempfile.TemporaryDirectory(prefix='sd-file-stream-') as tmp:
         exe = pathlib.Path(tmp) / 'check'
-        subprocess.run(CFLAGS + list(flags) + ['-x', 'c', '-', '-x', 'none', *extra, '-o', str(exe)],
+        # '-x none' only before extra inputs: clang rejects a trailing one under -Werror.
+        subprocess.run(CFLAGS + list(flags) + ['-x', 'c', '-', *(['-x', 'none', *extra] if extra else []),
+                        '-o', str(exe)],
                        input=code, text=True, check=True)
         return subprocess.run([str(exe), *args], capture_output=True, text=True, check=True, timeout=60).stdout
 
