@@ -26,6 +26,25 @@ is used.
 | `board_temperature_math.h` | CoreLib HEALTH `seds_core_temperature_convert()` / `seds_core_temperature_pack()` | `board_temperature_math.h` keeps `board_temperature_convert/pack` as macros |
 | BOARD_HEALTH words 0..4 and the TLSF words 7..10 with flag bit 0 in `board_health_poll()` | CoreLib HEALTH `seds_core_health_begin()`, `seds_core_health_put_tlsf()` | word 6 (watchdog missing mask), words 11..23 (SD, configuration, ADC blocks) and the board flags stay in `board_health.c` |
 | `board_stamp_epoch()` / `board_stamp_ms()` in `board_stamp.h` | CoreLib STAMP `seds_core_stamp_epoch()` / `seds_core_stamp_ms()` | `board_stamp.h` keeps both names as macros |
+| `log_error_impl[_locked]()` behind `log_error_{a,}synchronous()` (and the `asyncronous`/`syncronous` spellings), `print_telemetry_error()` | CoreLib LOG `seds_core_log_error_v()`, `seds_core_print_error()`, bound at build time by `Core/Inc/board_corelib_port.h` (`SEDS_CORE_PORT_HEADER`): router `g_router.r` made by `init_telemetry_router()`, lock `telemetry_router_enter/leave()`, sink `printf` to stdout, type `SEDS_DT_TELEMETRY_ERROR` (SEDSnet's built-in 0) | the same five names in `telemetry.c` as thin wrappers |
+
+## The error log
+
+The error string frame is unchanged: the same 513-byte format buffer, the
+length clamped to 512 (the fix of de07493 is CoreLib's too), sent with
+`seds_router_log_string_ex(router, SEDS_DT_TELEMETRY_ERROR, ...)`, queued for
+the asynchronous names and at once for the synchronous ones, under the
+router mutex, with the router made on first use. CoreLib 0.1.0 refused type 0
+and would have dropped every string; 0.1.1 sends the bound type as given.
+`print_telemetry_error()` writes `Error: <SEDSnet's text>\r\n` to stdout as
+before; two corner cases differ: the text is cut at 95 bytes (SEDSnet 11.0's
+longest is 21), and if SEDSnet cannot produce the text the result is returned
+without the old follow-up TELEMETRY_ERROR frame. Nothing in this board calls
+these functions today, so the release image contains none of them; they stay
+for code that reports errors. `tests/test_corelib_log_router.py` sends through
+the actual wrappers into a real host SDK router and checks the frame its side
+emits is type 0 with the text; `tests/test_error_format_bounds.py` checks the
+clamp under ASan against CoreLib's `log.c` built with the board's port header.
 
 ## Not moved yet
 
@@ -33,7 +52,15 @@ is used.
   `ms >= 2^48 - 1`, CoreLib's `seds_core_stamp_key()` only `ms > 2^48 - 1`
   (one value later; CoreLib `docs/migration.md`, drift 7). The key stays in
   `board_stamp.h` until that drift is settled in its own change.
-- **LOG, ROUTER, CRC32, SAFETY**: later commits (see below as they land).
+- **ROUTER**: not drop-in. `log_telemetry_asynchronous()` here keeps the
+  simulator's refusal snapshot (`SEDS_FIRMWARE_SIM_TEST`),
+  `process_all_queues_timeout()` keeps this board's queue-service counters,
+  and `log_telemetry_captured()` / `log_telemetry_heartbeat_asynchronous()`
+  have no CoreLib counterpart. The release link is not LTO, so the board's
+  callers would also pay a call into CoreLib that they do not pay today.
+- **CRC32**: not drop-in. CoreLib's unit stays off the fast path until its
+  self-test passes and drops the board's split-call test (a behaviour change,
+  as on PowerBoard26).
 - **PERSIST**: new in CoreLib; the board's `persistent_store` records are not
   replaced by CoreLib 0.1.1.
 

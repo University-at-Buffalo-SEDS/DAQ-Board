@@ -6,8 +6,9 @@
 # developing CoreLib itself. tests/corelib_src.py reads the pin below.
 #
 # Modules this board uses (docs/corelib.md): HEALTH and the STAMP accessors
-# (header only). SAFETY is always built but not called yet. LOG, ROUTER, CRC32
-# and PERSIST stay in the board for now (docs/corelib.md says why).
+# (header only), LOG bound to the board at build time through
+# Core/Inc/board_corelib_port.h. SAFETY is always built but not called yet.
+# ROUTER, CRC32 and PERSIST stay in the board (docs/corelib.md says why).
 include(FetchContent)
 if(POLICY CMP0169)
     cmake_policy(SET CMP0169 OLD)
@@ -51,12 +52,14 @@ if(TARGET sedsnet::sedsnet)
     # Only what this board uses is built; the rest come later.
     set(SEDS_CORE_WITH_STAMP ON)
     set(SEDS_CORE_WITH_HEALTH ON)
-    set(SEDS_CORE_WITH_LOG OFF)
+    set(SEDS_CORE_WITH_LOG ON)
     set(SEDS_CORE_WITH_CRC32 OFF)
     set(SEDS_CORE_WITH_PERSIST OFF)
     set(SEDS_CORE_WITH_ROUTER OFF)
     # The returned status is the whole failure report (no text tables).
     set(SEDS_CORE_FAIL_REPORT OFF)
+    # LOG uses the board's router getter, mutex, stdout and error type.
+    set(SEDS_CORE_PORT_HEADER "${CMAKE_SOURCE_DIR}/Core/Inc/board_corelib_port.h")
     add_subdirectory("${seds_corelib_SOURCE_DIR}" "${seds_corelib_BINARY_DIR}")
     # This board's release link is not LTO: CoreLib is an ordinary static
     # library compiled with the board's flags (-ffunction-sections, so the
